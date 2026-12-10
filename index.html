@@ -57,6 +57,8 @@
     #phoneBar #pRec { width: 76px; height: 76px; background: var(--red); border: 5px solid #fff; color: #fff; font-size: 0; }
     #phoneBar #pRec.live { border-radius: 22px; transform: scale(0.82); }
     #pShare { display: none; }
+    #toast { display: none; position: absolute; left: 16px; right: 16px; top: max(16px, env(safe-area-inset-top)); z-index: 2;
+      background: rgba(31,28,26,0.85); color: var(--paper); font: 500 14px "Noto Sans KR"; line-height: 1.5; padding: 10px 14px; border-radius: 12px; }
   }
 </style>
 </head>
@@ -221,6 +223,7 @@
 <main>
   <canvas id="out"></canvas>
   <div id="timer">● 00:00</div>
+  <div id="toast"></div>
 </main>
 <!-- phone only -->
 <div id="phoneBar">
@@ -254,7 +257,13 @@
 import { FaceLandmarker, ImageSegmenter, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
 
 const $ = (id) => document.getElementById(id);
-const status = (t) => ($("status").textContent = t);
+// settings sheet is usually closed on the phone, so messages also show on the picture for a few seconds
+let toastId = 0;
+const status = (t) => {
+  $("status").textContent = t;
+  $("toast").textContent = t; $("toast").style.display = "block";
+  clearTimeout(toastId); toastId = setTimeout(() => ($("toast").style.display = "none"), 6000);
+};
 
 /* ---------- 1. Face pictures, drawn with the same crayon kit as the posts ---------- */
 // Picture is 640 x 620 (room for ?, !, Zz beside the head); the head is a tall oval at (320, 340), 170 wide-radius, 1.22x taller so it hides hair too.
@@ -570,31 +579,37 @@ $("sheetClose").onclick = () => $("aside").classList.remove("open");
 /* ---------- 5. Face tracking + person cut-out ---------- */
 const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
 let files = null, landmarker = null, segmenter = null, segLoading = false;
+// Many phones can't run the models on the GPU; fall back to the CPU (slower but works)
+let delegate = "GPU";
+async function withFallback(make) {
+  try { return await make(delegate); }
+  catch (err) { if (delegate === "CPU") throw err; delegate = "CPU"; return make("CPU"); }
+}
 async function loadTracker() {
   files = await FilesetResolver.forVisionTasks(WASM);
-  landmarker = await FaceLandmarker.createFromOptions(files, {
+  landmarker = await withFallback((d) => FaceLandmarker.createFromOptions(files, {
     baseOptions: {
       modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
-      delegate: "GPU",
+      delegate: d,
     },
     runningMode: "VIDEO",
     numFaces: 1,
     outputFaceBlendshapes: true,
-  });
+  }));
 }
 async function loadSegmenter() {
   if (segmenter || segLoading || !files) return;
   segLoading = true;
   status("배경 분리 모델 불러오는 중…");
-  segmenter = await ImageSegmenter.createFromOptions(files, {
+  segmenter = await withFallback((d) => ImageSegmenter.createFromOptions(files, {
     baseOptions: {
       modelAssetPath: "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite",
-      delegate: "GPU",
+      delegate: d,
     },
     runningMode: "VIDEO",
     outputCategoryMask: false,
     outputConfidenceMasks: true,
-  });
+  }));
   status("배경 바꾸기 준비 완료.");
 }
 
@@ -653,6 +668,7 @@ function cutOut(now) {
 
 // Smoothed head pose in canvas pixels
 const pose = { x: 0, y: 0, r: 0, a: 0, ok: false, lastSeen: -1e9 };
+let trackErr = false;
 const live = { jaw: 0, blink: 0 };
 const ease = (cur, next, k) => cur + (next - cur) * k;
 
@@ -664,7 +680,9 @@ function videoToCanvas() {
 
 function track(now) {
   if (!landmarker || video.readyState < 2) return;
-  const res = landmarker.detectForVideo(video, now);
+  let res;
+  try { res = landmarker.detectForVideo(video, now); }
+  catch (err) { if (!trackErr) status("얼굴 인식 오류: " + err.message); trackErr = true; return; }
   const lm = res.faceLandmarks?.[0];
   if (!lm) return;
   const m = videoToCanvas();
@@ -898,7 +916,7 @@ $("pShare").onclick = () => lastFile && navigator.share({ files: [lastFile] }).c
     if (ug && ug.selected === false) { ug.selected = true; await startCamera(ug.value); }
     status("얼굴 인식 모델 불러오는 중…");
     await loadTracker();
-    status("준비 완료. 크기와 위아래 슬라이더로 머리카락까지 덮이게 맞추세요.");
+    status(`준비 완료 (${delegate}). 화면에 얼굴을 비추면 캐릭터가 씌워져요.`);
   } catch (err) {
     status("시작 실패: " + err.message + " (카메라·마이크 권한을 허용했는지 확인)");
   }
