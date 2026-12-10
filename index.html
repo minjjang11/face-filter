@@ -1,0 +1,909 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Survival.log 얼굴 필터</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@500;700;900&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/roughjs@4.6.6/bundled/rough.js"></script>
+<script src="drawings.js"></script>
+<style>
+  :root { --paper: #FAF8F3; --ink: #1F1C1A; --muted: #8B857A; --hl: #FFE066; --red: #D9412B; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #1b1a19; color: var(--paper); font-family: "Noto Sans KR", sans-serif; height: 100vh; display: flex; overflow: hidden; }
+  aside { width: 320px; flex: none; background: var(--paper); color: var(--ink); padding: 20px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; }
+  h1 { font-size: 20px; font-weight: 900; }
+  h2 { font-size: 13px; font-weight: 700; color: var(--muted); margin-bottom: 8px; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; }
+  button { font: 700 14px "Noto Sans KR", sans-serif; border: 2px solid var(--ink); background: #fff; color: var(--ink); border-radius: 10px; padding: 8px 10px; cursor: pointer; }
+  button.on { background: var(--ink); color: var(--paper); }
+  button .k { font-weight: 500; opacity: 0.55; margin-left: 4px; font-size: 12px; }
+  #rec { width: 100%; padding: 14px; font-size: 17px; background: var(--red); color: #fff; border-color: var(--red); }
+  #rec.live { background: #fff; color: var(--red); }
+  label { display: block; font-size: 13px; margin: 6px 0 2px; }
+  input[type=range] { width: 100%; }
+  select { width: 100%; font: 500 13px "Noto Sans KR", sans-serif; padding: 6px; border: 2px solid var(--ink); border-radius: 8px; background: #fff; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+  #exprBox { display: none; }
+  #status { font-size: 13px; color: var(--muted); line-height: 1.5; }
+  #thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  #thumbs img, #thumbs video { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; border: 3px solid transparent; cursor: pointer; }
+  #thumbs .on { border-color: var(--ink); }
+  .file { display: inline-block; font: 700 14px "Noto Sans KR"; border: 2px dashed var(--ink); border-radius: 10px; padding: 8px 10px; cursor: pointer; background: #fff; }
+  .file input { display: none; }
+  main { flex: 1; display: flex; align-items: center; justify-content: center; position: relative; }
+  canvas#out { max-width: 100%; max-height: 100vh; background: #000; }
+  #timer { position: absolute; top: 16px; right: 20px; font: 900 22px "Noto Sans KR"; color: var(--red); display: none; }
+  video#video { display: none; }
+  #phoneBar, #sheetHead { display: none; }
+
+  /* Phone: picture fills the screen, settings slide up from the bottom */
+  @media all {
+    body { height: 100dvh; display: block; }
+    main { position: fixed; inset: 0; }
+    canvas#out { max-height: 100dvh; }
+    #timer { top: max(14px, env(safe-area-inset-top)); right: 16px; }
+    aside { position: fixed; left: 0; right: 0; bottom: 0; width: auto; max-height: 58dvh; z-index: 3;
+      border-radius: 18px 18px 0 0; padding: 0 16px 110px; transform: translateY(100%); transition: transform 0.25s ease;
+      box-shadow: 0 -8px 30px rgba(0,0,0,0.35); }
+    aside.open { transform: none; }
+    aside h1, #rec { display: none; }
+    #sheetHead { display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0;
+      background: var(--paper); padding: 14px 0 8px; z-index: 1; font-weight: 900; }
+    button { padding: 10px 12px; }
+    #phoneBar { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 4; align-items: center; justify-content: space-around;
+      padding: 12px 16px max(16px, env(safe-area-inset-bottom)); }
+    #phoneBar button { width: 56px; height: 56px; border-radius: 50%; padding: 0; font-size: 22px; background: rgba(250,248,243,0.92); border: none; }
+    #phoneBar #pRec { width: 76px; height: 76px; background: var(--red); border: 5px solid #fff; color: #fff; font-size: 0; }
+    #phoneBar #pRec.live { border-radius: 22px; transform: scale(0.82); }
+    #pShare { display: none; }
+  }
+</style>
+</head>
+<body>
+<aside id="aside">
+  <h1>Survival.log 얼굴 필터</h1>
+  <div id="sheetHead">설정 <button id="sheetClose">닫기</button></div>
+
+  <div>
+    <h2>버전</h2>
+    <div class="row" id="modes">
+      <button data-mode="1">1 고정 얼굴</button>
+      <button data-mode="2" class="on">2 눈·입 움직임</button>
+      <button data-mode="3">3 표정 바꾸기</button>
+      <button data-mode="4">4 표정 + 움직임</button>
+    </div>
+  </div>
+
+  <div id="exprBox">
+    <h2>표정 (클릭하거나 키보드)</h2>
+    <div class="row" id="exprs">
+      <button data-expr="live" class="on">기본<span class="k">A</span></button>
+      <button data-expr="surprised">놀람<span class="k">Q</span></button>
+      <button data-expr="angry">화남<span class="k">W</span></button>
+      <button data-expr="happy">웃음<span class="k">E</span></button>
+      <button data-expr="sad">시무룩<span class="k">R</span></button>
+      <button data-expr="panic">당황<span class="k">T</span></button>
+      <button data-expr="doubt">의심<span class="k">Y</span></button>
+      <button data-expr="blank">멍<span class="k">U</span></button>
+      <button data-expr="broken">멘붕<span class="k">I</span></button>
+      <button data-expr="smug">자신만만<span class="k">O</span></button>
+      <button data-expr="cry">울음<span class="k">P</span></button>
+      <button data-expr="sleepy">졸림<span class="k">Z</span></button>
+      <button data-expr="idea">깨달음<span class="k">X</span></button>
+    </div>
+  </div>
+
+  <div>
+    <button id="rec">● 녹화 시작 (S)</button>
+  </div>
+
+  <div>
+    <h2>얼굴 선</h2>
+    <div class="row" id="styles">
+      <button data-style="bold" class="on">진한 크레파스</button>
+      <button data-style="pen">깔끔한 펜</button>
+      <button data-style="marker">굵은 마커</button>
+      <button data-style="crayon">원래 크레파스</button>
+    </div>
+  </div>
+
+  <div>
+    <h2>머리카락</h2>
+    <div class="row" id="hairs">
+      <button data-hair="long">길게</button>
+      <button data-hair="short" class="on">짧게</button>
+      <button data-hair="buzz">아주 짧게</button>
+      <button data-hair="none">없음</button>
+    </div>
+  </div>
+
+  <div>
+    <h2>얼굴 맞추기</h2>
+    <label>크기 <span id="sizeV"></span></label>
+    <input type="range" id="size" min="1.0" max="1.8" step="0.02" value="1.32">
+    <label>위아래 <span id="upV"></span></label>
+    <input type="range" id="up" min="-0.4" max="0.4" step="0.01" value="0.25">
+  </div>
+
+  <div>
+    <h2>화면 구성</h2>
+    <div class="row" id="layouts">
+      <button data-layout="full" class="on">나 크게</button>
+      <button data-layout="pip">방송 (구석에 작게)</button>
+    </div>
+    <div id="pipBox" style="display:none">
+      <label>모양</label>
+      <div class="row" id="pipShapes">
+        <button data-shape="circle" class="on">동그라미</button>
+        <button data-shape="rect">둥근 네모</button>
+        <button data-shape="cut">누끼 (몸만)</button>
+      </div>
+      <label>위치</label>
+      <div class="row" id="pipSpots">
+        <button data-spot="br" class="on">오른쪽 아래</button>
+        <button data-spot="bl">왼쪽 아래</button>
+        <button data-spot="tr">오른쪽 위</button>
+      </div>
+      <label>크기 <span id="pipV"></span></label>
+      <input type="range" id="pipSize" min="0.22" max="0.6" step="0.01" value="0.38">
+      <label>좌우 <span id="pipXV"></span></label>
+      <input type="range" id="pipX" min="0" max="1" step="0.01" value="1">
+      <label>위아래 <span id="pipYV"></span></label>
+      <input type="range" id="pipY" min="0" max="1" step="0.01" value="1">
+      <p style="font-size:12px;color:var(--muted);margin-top:6px">방송 모드에서는 아래 '배경'이 큰 화면에 깔려요.</p>
+    </div>
+  </div>
+
+  <div>
+    <h2>누끼 방식</h2>
+    <div class="row" id="keyers">
+      <button data-keyer="ai" class="on">AI 자동</button>
+      <button data-keyer="green">초록 크로마키</button>
+      <button data-keyer="blue">파랑 크로마키</button>
+    </div>
+    <div id="keyBox" style="display:none">
+      <label>크로마키 세기 <span id="keyV"></span></label>
+      <input type="range" id="keyStrength" min="0.04" max="0.35" step="0.01" value="0.12">
+      <p style="font-size:12px;color:var(--muted);margin-top:6px">천 주름이 남으면 올리고, 옷이나 머리가 뚫리면 내려요.</p>
+    </div>
+  </div>
+
+  <div>
+    <h2>배경</h2>
+    <div class="row" id="bgs">
+      <button data-bg="none" class="on">원래 배경</button>
+      <button data-bg="blur">흐리게</button>
+      <button data-bg="cream">크림색</button>
+      <button data-bg="ink">검정</button>
+      <button data-bg="media">사진·영상</button>
+    </div>
+    <p style="height:8px"></p>
+    <label class="file">+ 사진·영상 넣기<input type="file" id="bgFile" accept="image/*,video/*" multiple></label>
+    <div id="thumbs"></div>
+    <div id="slideBox" style="display:none">
+      <div class="row" style="margin-top:8px">
+        <button id="prevSlide">◀ 이전</button>
+        <button id="nextSlide">다음 ▶</button>
+      </div>
+      <label>넘기는 방식</label>
+      <div class="row" id="transitions">
+        <button data-tr="push" class="on">쉭 밀기</button>
+        <button data-tr="fade">스르륵</button>
+        <button data-tr="cut">바로</button>
+      </div>
+      <p style="font-size:12px;color:var(--muted);margin-top:6px">화면 클릭 또는 → 키로 다음, ← 키로 이전. 왼쪽부터 순서대로 넘어가요. 작은 사진을 끌어서 다른 사진 위에 놓으면 순서가 바뀌고, 오른쪽 클릭하면 빠져요.</p>
+    </div>
+  </div>
+
+  <div>
+    <h2>화면</h2>
+    <div class="row" id="aspects">
+      <button data-aspect="portrait" class="on">9:16 릴스</button>
+      <button data-aspect="feed">4:5 피드</button>
+      <button data-aspect="square">1:1 정사각형</button>
+      <button data-aspect="wide54">5:4 가로</button>
+      <button data-aspect="landscape">16:9 가로</button>
+    </div>
+    <p style="height:8px"></p>
+    <label class="check"><input type="checkbox" id="mirror" checked> 좌우 반전 (거울처럼)</label>
+  </div>
+
+  <div>
+    <h2>장치</h2>
+    <label>카메라</label><select id="cam"></select>
+    <label>마이크</label><select id="mic"></select>
+  </div>
+
+  <p id="status">카메라 준비 중…</p>
+</aside>
+
+<main>
+  <canvas id="out"></canvas>
+  <div id="timer">● 00:00</div>
+</main>
+<!-- phone only -->
+<div id="phoneBar">
+  <button id="pSheet" aria-label="설정">⚙</button>
+  <button id="pRec" aria-label="녹화">●</button>
+  <button id="pFlip" aria-label="카메라 전환">⟲</button>
+  <button id="pShare" aria-label="보내기">↗</button>
+</div>
+<video id="video" playsinline muted></video>
+
+<!-- Line textures for the face pictures. Each one is copied into the picture as id="crayon". -->
+<svg width="0" height="0" style="position:absolute">
+  <filter id="tex-crayon" x="-5%" y="-5%" width="110%" height="110%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="4" result="grain"/>
+    <feColorMatrix in="grain" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -3.2 2.3" result="grainMask"/>
+    <feComposite in="SourceGraphic" in2="grainMask" operator="in" result="waxy"/>
+    <feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="9" result="warp"/>
+    <feDisplacementMap in="waxy" in2="warp" scale="5" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+  <!-- denser wax: only a light grain, lines read as solid -->
+  <filter id="tex-bold" x="-5%" y="-5%" width="110%" height="110%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="4" result="grain"/>
+    <feColorMatrix in="grain" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -1.3 1.75" result="grainMask"/>
+    <feComposite in="SourceGraphic" in2="grainMask" operator="in" result="waxy"/>
+    <feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="9" result="warp"/>
+    <feDisplacementMap in="waxy" in2="warp" scale="3" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+</svg>
+
+<script type="module">
+import { FaceLandmarker, ImageSegmenter, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const $ = (id) => document.getElementById(id);
+const status = (t) => ($("status").textContent = t);
+
+/* ---------- 1. Face pictures, drawn with the same crayon kit as the posts ---------- */
+// Picture is 640 x 620 (room for ?, !, Zz beside the head); the head is a tall oval at (320, 340), 170 wide-radius, 1.22x taller so it hides hair too.
+const IMG_W = 640, IMG_H = 620, HEAD_X = 320, HEAD_Y = 340, HEAD_R = 170, OVAL = 1.22;
+
+// texture: which filter (null = none); width: stroke multiplier; ink: line colour
+const STYLES = {
+  crayon: { texture: "tex-crayon", width: 1, ink: C.ink },
+  bold: { texture: "tex-bold", width: 1.55, ink: "#1F1C1A" },
+  pen: { texture: null, width: 1.35, ink: "#1F1C1A" },
+  marker: { texture: null, width: 2.1, ink: "#1F1C1A" },
+};
+// Hair spikes: [x1, y1, x2, y2] at head radius 60 (person() proportions); short versions keep the root, trim the tip
+const SPIKES = [[-17, -24, -26, -38], [-8, -28, -12, -46], [1, -29, 4, -44], [10, -27, 16, -42], [18, -23, 28, -33]];
+const HAIR = { long: 1, short: 0.55, buzz: 0.3, none: 0 };
+
+function faceImage(look, extra, opt) {
+  const st = STYLES[opt.style];
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("xmlns", NS);
+  svg.setAttribute("width", IMG_W);
+  svg.setAttribute("height", IMG_H);
+  svg.setAttribute("viewBox", `0 0 ${IMG_W} ${IMG_H}`);
+  if (st.texture) {
+    const f = document.getElementById(st.texture).cloneNode(true);
+    f.id = "crayon"; // makeKit always points at #crayon
+    svg.appendChild(f);
+  }
+  // Solid white oval outside any texture, so the real face never shows through the grain
+  const disc = document.createElementNS(NS, "ellipse");
+  // ...with a solid ink rim, so wherever the wobbly crayon outline drifts inward, ink shows instead of white
+  Object.entries({ cx: HEAD_X, cy: HEAD_Y, rx: HEAD_R - 8, ry: HEAD_R * OVAL - 8, fill: "#FFFFFF", stroke: st.ink, "stroke-width": 16 * st.width })
+    .forEach(([a, v]) => disc.setAttribute(a, v));
+  svg.appendChild(disc);
+  document.body.appendChild(svg);
+  const k = makeKit(svg, 7);
+  k.group(`translate(${HEAD_X} ${HEAD_Y}) scale(${HEAD_R / 60})`, () => {
+    k.solid((op) => k.rc.ellipse(0, 0, 120, 120 * OVAL, op), "#FFFFFF");
+    k.add(k.rc.ellipse(0, 0, 120, 120 * OVAL, k.o({ strokeWidth: 5 })));
+    const lift = 60 * (OVAL - 1); // hair sits on top of the taller oval
+    const len = HAIR[opt.hair];
+    if (len) SPIKES.forEach(([a, b, c, d]) => {
+      const x2 = a + (c - a) * len, y2 = b + (d - b) * len;
+      k.line(a * 2, b * 2 - lift, x2 * 2, y2 * 2 - lift, C.ink, 5);
+    });
+    k.face(0, 0, 2, { stubble: false, ...look });
+    if (extra) extra(k);
+  });
+  const root = svg.querySelector("g[filter]");
+  if (!st.texture) root.removeAttribute("filter");
+  // Thicken / recolour the ink lines for the chosen style (coloured bits like the vein keep their colour)
+  svg.querySelectorAll("path").forEach((p) => {
+    const s = p.getAttribute("stroke");
+    if (!s || s === "none") return;
+    const w = parseFloat(p.getAttribute("stroke-width") || "1");
+    p.setAttribute("stroke-width", String(w * st.width));
+    if (s.toUpperCase() === C.ink.toUpperCase()) p.setAttribute("stroke", st.ink);
+  });
+  svg.querySelectorAll("circle").forEach((c) => { if (c.getAttribute("fill") === C.ink) c.setAttribute("fill", st.ink); });
+  const url = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+  svg.remove();
+  const img = new Image();
+  img.src = url;
+  return img;
+}
+const closedEyes = (k) => { for (const sx of [-1, 1]) k.line(sx * 22 - 13, -6, sx * 22 + 13, -6, C.ink, 5, { roughness: 0.5 }); };
+
+const LOOKS = {
+  still: [{ eyes: "dot", brows: "flat", mouth: "flat" }],
+  // mode 2: eyes open/closed x mouth closed/small/wide
+  open0: [{ eyes: "dot", brows: "flat", mouth: "flat" }],
+  open1: [{ eyes: "dot", brows: "flat", mouth: "o" }],
+  open2: [{ eyes: "dot", brows: "flat", mouth: "grin" }],
+  shut0: [{ eyes: "none", brows: "flat", mouth: "flat" }, closedEyes],
+  shut1: [{ eyes: "none", brows: "flat", mouth: "o" }, closedEyes],
+  shut2: [{ eyes: "none", brows: "flat", mouth: "grin" }, closedEyes],
+};
+
+/* Expressions. look = brows/eyes/extras, mouth = still pose, mouths = closed/small/wide while talking (mode 4).
+   Extras are drawn in head-local units (head radius 60, eyes at y -8, mouth at y +28). */
+const bang = (k) => { k.line(80, -92, 76, -50, C.red, 9); k.dot(74, -36, 6, C.red); };
+const huh = (k) => { k.curve([[64, -80], [72, -92], [86, -84], [78, -70], [77, -60]], C.ink, 7); k.dot(77, -48, 5); };
+const dots = (k) => { for (const x of [62, 76, 90]) k.dot(x, -66, 4.5, C.darkGray); };
+const sweat = (k) => { k.drop(-80, -58); k.drop(74, -40); };
+const tears = (k) => { for (const sx of [-1, 1]) k.curve([[sx * 22, 4], [sx * 25, 22], [sx * 22, 40], [sx * 26, 58]], C.sky, 7); };
+const zzz = (k) => {
+  k.add(k.rc.linearPath([[58, -86], [80, -86], [58, -64], [80, -64]], k.o({ strokeWidth: 6 })));
+  k.add(k.rc.linearPath([[84, -104], [96, -104], [84, -92], [96, -92]], k.o({ strokeWidth: 4.5 })));
+};
+const shine = (k) => { sparkle(k, 78, -70, 13); sparkle(k, 62, -96, 8); };
+const EXPR = {
+  surprised: { key: "q", look: { eyes: "wide", brows: "raised" }, mouth: "o", mouths: ["o", "o", "grin"], extra: (k) => k.drop(-78, -60) },
+  angry: { key: "w", look: { eyes: "squint", brows: "angry", vein: true, steam: true }, mouth: "teeth", mouths: ["flat", "teeth", "grin"], blinks: false },
+  happy: { key: "e", look: { eyes: "happy", brows: "raised" }, mouth: "grin", mouths: ["smile", "grin", "grin"], blinks: false },
+  sad: { key: "r", look: { eyes: "dead", brows: "worried", gloom: true }, mouth: "frown", mouths: ["frown", "wavy", "o"] },
+  panic: { key: "t", look: { eyes: "wide", brows: "worried" }, mouth: "wavy", mouths: ["wavy", "o", "teeth"], extra: sweat },
+  doubt: { key: "y", look: { eyes: "half", brows: "angry" }, mouth: "smirk", mouths: ["smirk", "flat", "o"], extra: huh },
+  blank: { key: "u", look: { eyes: "dot", brows: "flat" }, mouth: "o", mouths: ["o", "o", "grin"], extra: dots },
+  broken: { key: "i", look: { eyes: "x", brows: "worried", gloom: true }, mouth: "wavy", mouths: ["wavy", "o", "grin"], blinks: false },
+  smug: { key: "o", look: { eyes: "half", brows: "raised" }, mouth: "smirk", mouths: ["smirk", "smile", "grin"], extra: shine },
+  cry: { key: "p", look: { eyes: "dead", brows: "worried" }, mouth: "frown", mouths: ["frown", "wavy", "grin"], extra: tears },
+  sleepy: { key: "z", look: { eyes: "none", brows: "flat" }, mouth: "flat", mouths: ["flat", "o", "o"], extra: (k) => { closedEyes(k); zzz(k); }, blinks: false },
+  idea: { key: "x", look: { eyes: "wide", brows: "raised" }, mouth: "smile", mouths: ["smile", "o", "grin"], extra: bang },
+};
+for (const [name, t] of Object.entries(EXPR)) {
+  LOOKS[name] = [{ ...t.look, mouth: t.mouth }, t.extra];
+  t.mouths.forEach((mouth, i) => {
+    LOOKS[`${name}_open${i}`] = [{ ...t.look, mouth }, t.extra];
+    LOOKS[`${name}_shut${i}`] = t.blinks === false
+      ? [{ ...t.look, mouth }, t.extra]
+      : [{ ...t.look, eyes: "none", mouth }, (k) => { closedEyes(k); t.extra?.(k); }];
+  });
+}
+const cache = {};
+let FACES = {};
+function buildFaces() {
+  const key = state.style + "|" + state.hair;
+  if (!cache[key]) {
+    cache[key] = {};
+    for (const [name, [look, extra]] of Object.entries(LOOKS)) cache[key][name] = faceImage(look, extra, state);
+  }
+  FACES = cache[key];
+  window.__faces = FACES; // for checking the pictures from devtools
+}
+
+/* ---------- 2. State + controls ---------- */
+const state = { mode: 2, expr: "live", aspect: "portrait", mirror: true, size: 1.32, up: 0.25, style: "bold", hair: "short", bg: "none",
+  layout: "full", pipShape: "circle", pipSpot: "br", pipSize: 0.38, pipX: 1, pipY: 1, keyer: "ai", keyStrength: 0.12 };
+buildFaces();
+
+function pick(groupId, attr, value) {
+  document.querySelectorAll(`#${groupId} button`).forEach((b) => b.classList.toggle("on", b.dataset[attr] === String(value)));
+}
+function setMode(m) { state.mode = m; pick("modes", "mode", m); $("exprBox").style.display = m >= 3 ? "block" : "none"; if (m < 3) setExpr("live"); }
+function setExpr(e) { state.expr = e; pick("exprs", "expr", e); }
+function setAspect(a) { state.aspect = a; pick("aspects", "aspect", a); sizeCanvas(); }
+function setBg(b) { state.bg = b; pick("bgs", "bg", b); }
+const onPick = (id, fn) => ($(id).onclick = (e) => { const b = e.target.closest("button"); if (b) fn(b); });
+onPick("modes", (b) => setMode(Number(b.dataset.mode)));
+onPick("exprs", (b) => setExpr(b.dataset.expr));
+onPick("aspects", (b) => setAspect(b.dataset.aspect));
+onPick("styles", (b) => { state.style = b.dataset.style; pick("styles", "style", state.style); buildFaces(); });
+onPick("hairs", (b) => { state.hair = b.dataset.hair; pick("hairs", "hair", state.hair); buildFaces(); });
+onPick("bgs", (b) => {
+  if (b.dataset.bg === "media" && !bgMedia) { $("bgFile").click(); return; }
+  setBg(b.dataset.bg);
+});
+onPick("layouts", (b) => { state.layout = b.dataset.layout; pick("layouts", "layout", state.layout); $("pipBox").style.display = state.layout === "pip" ? "block" : "none"; });
+onPick("pipShapes", (b) => { state.pipShape = b.dataset.shape; pick("pipShapes", "shape", state.pipShape); });
+// Corner buttons are presets for the left/right and up/down sliders
+const SPOTS = { br: [1, 1], bl: [0, 1], tr: [1, 0] };
+onPick("pipSpots", (b) => {
+  state.pipSpot = b.dataset.spot; pick("pipSpots", "spot", state.pipSpot);
+  [state.pipX, state.pipY] = SPOTS[state.pipSpot];
+  $("pipX").value = state.pipX; $("pipY").value = state.pipY; showSliders();
+});
+$("pipX").oninput = (e) => { state.pipX = Number(e.target.value); pick("pipSpots", "spot", ""); showSliders(); };
+$("pipY").oninput = (e) => { state.pipY = Number(e.target.value); pick("pipSpots", "spot", ""); showSliders(); };
+onPick("keyers", (b) => { state.keyer = b.dataset.keyer; pick("keyers", "keyer", state.keyer); $("keyBox").style.display = state.keyer === "ai" ? "none" : "block"; });
+$("pipSize").oninput = (e) => { state.pipSize = Number(e.target.value); showSliders(); };
+$("keyStrength").oninput = (e) => { state.keyStrength = Number(e.target.value); showSliders(); };
+$("mirror").onchange = (e) => (state.mirror = e.target.checked);
+const showSliders = () => {
+  $("sizeV").textContent = "×" + state.size.toFixed(2); $("upV").textContent = state.up.toFixed(2);
+  $("pipV").textContent = Math.round(state.pipSize * 100) + "%"; $("keyV").textContent = state.keyStrength.toFixed(2);
+  $("pipXV").textContent = Math.round(state.pipX * 100) + "%"; $("pipYV").textContent = Math.round(state.pipY * 100) + "%";
+};
+$("size").oninput = (e) => { state.size = Number(e.target.value); showSliders(); };
+$("up").oninput = (e) => { state.up = Number(e.target.value); showSliders(); };
+showSliders();
+
+addEventListener("keydown", (e) => {
+  if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT") return;
+  // arrows + PageUp/PageDown, so a presentation clicker works too
+  if (["ArrowRight", "PageDown"].includes(e.key)) { e.preventDefault(); stepSlide(1); return; }
+  if (["ArrowLeft", "PageUp"].includes(e.key)) { e.preventDefault(); stepSlide(-1); return; }
+  const key = e.key.toLowerCase();
+  if (["1", "2", "3", "4"].includes(key)) setMode(Number(key));
+  if (key === "s") toggleRec();
+  if (state.mode >= 3) {
+    const map = { a: "live" };
+    for (const [name, t] of Object.entries(EXPR)) map[t.key] = name;
+    if (map[key]) setExpr(map[key]);
+  }
+});
+
+/* ---------- 3. Background pictures / clips ---------- */
+let bgMedia = null;
+$("bgFile").onchange = (e) => {
+  const files = [...e.target.files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  const first = $("thumbs").children.length === 0;
+  files.forEach((file, i) => {
+    const url = URL.createObjectURL(file);
+    let el;
+    if (file.type.startsWith("video/")) {
+      el = document.createElement("video");
+      Object.assign(el, { src: url, loop: true, muted: true, playsInline: true });
+      el.play();
+    } else {
+      el = document.createElement("img");
+      el.src = url;
+    }
+    el.onclick = () => useMedia(el);
+    el.oncontextmenu = (ev) => { ev.preventDefault(); removeMedia(el); };
+    // drag a thumbnail onto another to reorder the deck
+    el.draggable = true;
+    el.ondragstart = () => (dragged = el);
+    el.ondragover = (ev) => ev.preventDefault();
+    el.ondrop = (ev) => {
+      ev.preventDefault();
+      if (!dragged || dragged === el) return;
+      const list = [...$("thumbs").children];
+      el.parentNode.insertBefore(dragged, list.indexOf(dragged) < list.indexOf(el) ? el.nextSibling : el);
+      dragged = null;
+    };
+    $("thumbs").appendChild(el);
+    if (first && i === 0) useMedia(el, true); // start on the first new picture; later uploads just join the deck
+  });
+  $("slideBox").style.display = $("thumbs").children.length ? "block" : "none";
+  e.target.value = "";
+};
+// Slide change: the old background leaves while the new one comes in
+let slideFx = null, transition = "push", dragged = null;
+const SLIDE_MS = 380;
+function useMedia(el, instant = false, dir = 1) {
+  if (!instant && state.bg === "media" && bgMedia && bgMedia !== el && transition !== "cut")
+    slideFx = { from: bgMedia, t0: performance.now(), dir };
+  bgMedia = el;
+  if (el.tagName === "VIDEO") { el.currentTime = 0; el.play(); }
+  document.querySelectorAll("#thumbs > *").forEach((t) => t.classList.toggle("on", t === el));
+  setBg("media");
+}
+function stepSlide(dir) {
+  const list = [...$("thumbs").children];
+  if (!list.length) return;
+  const i = list.indexOf(bgMedia);
+  // past the last picture it stops (no wrap), so an extra click doesn't jump back to the start
+  const next = list[Math.max(0, Math.min(list.length - 1, i < 0 ? 0 : i + dir))];
+  if (next !== bgMedia || state.bg !== "media") useMedia(next, false, dir);
+}
+function removeMedia(el) {
+  const list = [...$("thumbs").children], i = list.indexOf(el);
+  el.remove();
+  if (el.tagName === "VIDEO") el.pause();
+  if (bgMedia === el) {
+    const rest = [...$("thumbs").children];
+    if (rest.length) useMedia(rest[Math.min(i, rest.length - 1)], true);
+    else { bgMedia = null; setBg("none"); }
+  }
+  $("slideBox").style.display = $("thumbs").children.length ? "block" : "none";
+}
+$("prevSlide").onclick = () => stepSlide(-1);
+$("nextSlide").onclick = () => stepSlide(1);
+onPick("transitions", (b) => { transition = b.dataset.tr; pick("transitions", "tr", transition); });
+
+/* ---------- 4. Camera + mic ---------- */
+const video = $("video"), canvas = $("out"), ctx = canvas.getContext("2d");
+let camStream = null, micStream = null;
+// "me" layer: camera (or cut-out) + character head, composed onto the screen afterwards
+const me = document.createElement("canvas"), mectx = me.getContext("2d");
+const SIZES = { portrait: [1080, 1920], feed: [1080, 1350], square: [1080, 1080], wide54: [1350, 1080], landscape: [1920, 1080] };
+function sizeCanvas() {
+  [canvas.width, canvas.height] = SIZES[state.aspect];
+  me.width = canvas.width; me.height = canvas.height;
+}
+sizeCanvas();
+canvas.onclick = () => stepSlide(1);
+
+let facing = "user";
+async function startCamera(deviceId) {
+  camStream?.getTracks().forEach((t) => t.stop());
+  camStream = await navigator.mediaDevices.getUserMedia({
+    video: { deviceId: deviceId ? { exact: deviceId } : undefined, facingMode: deviceId ? undefined : facing,
+      width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+    audio: false,
+  });
+  video.srcObject = camStream;
+  await video.play();
+}
+async function startMic(deviceId) {
+  micStream?.getTracks().forEach((t) => t.stop());
+  micStream = await navigator.mediaDevices.getUserMedia({
+    audio: { deviceId: deviceId ? { exact: deviceId } : undefined, echoCancellation: true, noiseSuppression: true },
+  });
+}
+async function listDevices() {
+  const devs = await navigator.mediaDevices.enumerateDevices();
+  const fill = (sel, kind, current) => {
+    sel.innerHTML = "";
+    devs.filter((d) => d.kind === kind).forEach((d, i) => {
+      const o = document.createElement("option");
+      o.value = d.deviceId; o.textContent = d.label || `${kind} ${i + 1}`;
+      if (d.deviceId === current) o.selected = true;
+      sel.appendChild(o);
+    });
+  };
+  fill($("cam"), "videoinput", camStream?.getVideoTracks()[0]?.getSettings().deviceId);
+  fill($("mic"), "audioinput", micStream?.getAudioTracks()[0]?.getSettings().deviceId);
+}
+$("cam").onchange = (e) => startCamera(e.target.value);
+$("mic").onchange = (e) => startMic(e.target.value);
+
+// Phone controls: front/back camera, settings sheet
+$("pFlip").onclick = async () => {
+  facing = facing === "user" ? "environment" : "user";
+  // selfie camera is mirrored like a mirror, the back camera shows the world as it is
+  state.mirror = facing === "user"; $("mirror").checked = state.mirror;
+  try { await startCamera(); await listDevices(); } catch (err) { status("카메라 전환 실패: " + err.message); }
+};
+$("pSheet").onclick = () => $("aside").classList.toggle("open");
+$("sheetClose").onclick = () => $("aside").classList.remove("open");
+
+/* ---------- 5. Face tracking + person cut-out ---------- */
+const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+let files = null, landmarker = null, segmenter = null, segLoading = false;
+async function loadTracker() {
+  files = await FilesetResolver.forVisionTasks(WASM);
+  landmarker = await FaceLandmarker.createFromOptions(files, {
+    baseOptions: {
+      modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+      delegate: "GPU",
+    },
+    runningMode: "VIDEO",
+    numFaces: 1,
+    outputFaceBlendshapes: true,
+  });
+}
+async function loadSegmenter() {
+  if (segmenter || segLoading || !files) return;
+  segLoading = true;
+  status("배경 분리 모델 불러오는 중…");
+  segmenter = await ImageSegmenter.createFromOptions(files, {
+    baseOptions: {
+      modelAssetPath: "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite",
+      delegate: "GPU",
+    },
+    runningMode: "VIDEO",
+    outputCategoryMask: false,
+    outputConfidenceMasks: true,
+  });
+  status("배경 바꾸기 준비 완료.");
+}
+
+// Small copy of the frame for the segmenter, and the soft mask it returns
+const seg = document.createElement("canvas"), sctx = seg.getContext("2d", { willReadFrequently: true });
+const mask = document.createElement("canvas"), mctx = mask.getContext("2d");
+let maskData = null, prevAlpha = null;
+
+function maskSize(sw) {
+  const sh = Math.round((sw * video.videoHeight) / video.videoWidth);
+  if (seg.width !== sw || seg.height !== sh) {
+    seg.width = mask.width = sw; seg.height = mask.height = sh;
+    maskData = mctx.createImageData(sw, sh); prevAlpha = new Float32Array(sw * sh);
+  }
+  sctx.drawImage(video, 0, 0, sw, sh);
+}
+function buildMask(now) {
+  if (state.keyer !== "ai") return chromaKey();
+  if (!segmenter) { loadSegmenter(); return false; }
+  return cutOut(now);
+}
+// Green / blue screen: drop pixels where the key colour clearly beats the other two channels
+function chromaKey() {
+  maskSize(960);
+  const px = sctx.getImageData(0, 0, seg.width, seg.height).data, d = maskData.data;
+  const t = state.keyStrength, blue = state.keyer === "blue";
+  for (let i = 0, j = 0; j < prevAlpha.length; i += 4, j++) {
+    const r = px[i], g = px[i + 1], b = px[i + 2];
+    const key = (blue ? b - Math.max(r, g) : g - Math.max(r, b)) / 255;
+    let a = Math.min(1, Math.max(0, (t - key) / (t * 0.6)));
+    a = prevAlpha[j] = prevAlpha[j] * 0.3 + a * 0.7;
+    d[i + 3] = a > 0.9 ? 255 : a * 255;
+  }
+  mctx.putImageData(maskData, 0, 0);
+  return true;
+}
+function cutOut(now) {
+  maskSize(512);
+  const res = segmenter.segmentForVideo(seg, now);
+  // multiclass model: mask 0 is "background"; everything else (hair, skin, clothes) is me
+  const bgMask = res.confidenceMasks?.[0];
+  if (!bgMask) { res.close?.(); return false; }
+  const c = bgMask.getAsFloat32Array();
+  const d = maskData.data;
+  for (let i = 0; i < c.length; i++) {
+    // soften the edge and steady it between frames so hair doesn't flicker
+    // inside the body: fully solid; only a thin band at the edge stays soft
+    let a = Math.min(1, Math.max(0, (0.75 - c[i]) / 0.3));
+    a = prevAlpha[i] = prevAlpha[i] * 0.55 + a * 0.45;
+    d[i * 4 + 3] = a > 0.8 ? 255 : a < 0.1 ? 0 : a * 255;
+  }
+  res.close?.();
+  mctx.putImageData(maskData, 0, 0);
+  return true;
+}
+
+// Smoothed head pose in canvas pixels
+const pose = { x: 0, y: 0, r: 0, a: 0, ok: false, lastSeen: -1e9 };
+const live = { jaw: 0, blink: 0 };
+const ease = (cur, next, k) => cur + (next - cur) * k;
+
+function videoToCanvas() {
+  const vw = video.videoWidth, vh = video.videoHeight, W = canvas.width, H = canvas.height;
+  const s = Math.max(W / vw, H / vh);
+  return { s, dx: (W - vw * s) / 2, dy: (H - vh * s) / 2, vw, vh, W, H };
+}
+
+function track(now) {
+  if (!landmarker || video.readyState < 2) return;
+  const res = landmarker.detectForVideo(video, now);
+  const lm = res.faceLandmarks?.[0];
+  if (!lm) return;
+  const m = videoToCanvas();
+  const P = (i) => {
+    let x = m.dx + lm[i].x * m.vw * m.s;
+    const y = m.dy + lm[i].y * m.vh * m.s;
+    if (state.mirror) x = m.W - x;
+    return [x, y];
+  };
+  const top = P(10), chin = P(152), left = P(234), right = P(454), eyeL = P(33), eyeR = P(263);
+  const w = Math.hypot(right[0] - left[0], right[1] - left[1]);
+  const h = Math.hypot(chin[0] - top[0], chin[1] - top[1]);
+  let a = Math.atan2(eyeR[1] - eyeL[1], eyeR[0] - eyeL[0]);
+  if (Math.abs(a) > Math.PI / 2) a += a > 0 ? -Math.PI : Math.PI;
+  const cx = (top[0] + chin[0]) / 2, cy = (top[1] + chin[1]) / 2;
+  // centre nudged toward the forehead so the oval also covers the hair
+  const ux = Math.sin(a), uy = -Math.cos(a);
+  const nx = cx + ux * h * state.up, ny = cy + uy * h * state.up;
+  const nr = 0.5 * Math.max(w, h * 0.95) * state.size;
+  if (!pose.ok) Object.assign(pose, { x: nx, y: ny, r: nr, a, ok: true });
+  pose.x = ease(pose.x, nx, 0.55); pose.y = ease(pose.y, ny, 0.55);
+  pose.r = ease(pose.r, nr, 0.35); pose.a = ease(pose.a, a, 0.4);
+  pose.lastSeen = now;
+
+  const bs = {};
+  res.faceBlendshapes?.[0]?.categories.forEach((c) => (bs[c.categoryName] = c.score));
+  live.jaw = ease(live.jaw, bs.jawOpen ?? 0, 0.6);
+  live.blink = Math.max(bs.eyeBlinkLeft ?? 0, bs.eyeBlinkRight ?? 0);
+}
+
+function currentFace() {
+  if (state.mode === 1) return FACES.still;
+  const eyes = live.blink > 0.45 ? "shut" : "open";
+  const mouth = live.jaw > 0.32 ? 2 : live.jaw > 0.1 ? 1 : 0;
+  if (state.mode === 3 && state.expr !== "live") return FACES[state.expr];
+  if (state.mode === 4 && state.expr !== "live") return FACES[`${state.expr}_${eyes}${mouth}`];
+  return FACES[eyes + mouth];
+}
+
+/* ---------- 6. Draw loop ---------- */
+function drawVideo(c, m, filter = "none") {
+  c.save();
+  c.filter = filter;
+  if (state.mirror) { c.translate(m.W, 0); c.scale(-1, 1); }
+  c.drawImage(video, m.dx, m.dy, m.vw * m.s, m.vh * m.s);
+  c.restore();
+}
+function drawCover(c, el, W, H) {
+  const iw = el.videoWidth || el.naturalWidth, ih = el.videoHeight || el.naturalHeight;
+  if (!iw) return;
+  const s = Math.max(W / iw, H / ih);
+  c.drawImage(el, (W - iw * s) / 2, (H - ih * s) / 2, iw * s, ih * s);
+}
+
+function drawHead(c, now) {
+  // Keep the head on screen briefly if tracking blinks out, so the real face doesn't flash
+  if (!pose.ok || now - pose.lastSeen > 700) return;
+  const img = currentFace();
+  if (!img.complete) return;
+  const k = pose.r / HEAD_R;
+  c.save();
+  c.translate(pose.x, pose.y);
+  c.rotate(pose.a);
+  c.drawImage(img, -HEAD_X * k, -HEAD_Y * k, IMG_W * k, IMG_H * k);
+  c.restore();
+}
+function drawBackground(c, m) {
+  if (state.bg === "blur") drawVideo(c, m, "blur(22px)");
+  else if (state.bg === "media" && bgMedia) {
+    c.fillStyle = "#000"; c.fillRect(0, 0, m.W, m.H);
+    const t = slideFx ? Math.min(1, (performance.now() - slideFx.t0) / SLIDE_MS) : 1;
+    if (t >= 1) { slideFx = null; drawCover(c, bgMedia, m.W, m.H); return; }
+    const e = 1 - Math.pow(1 - t, 3); // fast start, soft landing
+    if (transition === "fade") {
+      drawCover(c, slideFx.from, m.W, m.H);
+      c.globalAlpha = e; drawCover(c, bgMedia, m.W, m.H); c.globalAlpha = 1;
+    } else {
+      const dx = slideFx.dir * m.W;
+      c.save(); c.translate(-dx * e, 0); drawCover(c, slideFx.from, m.W, m.H); c.restore();
+      c.save(); c.translate(dx * (1 - e), 0); drawCover(c, bgMedia, m.W, m.H); c.restore();
+    }
+  }
+  else { c.fillStyle = state.bg === "ink" ? "#1F1C1A" : "#FAF8F3"; c.fillRect(0, 0, m.W, m.H); }
+}
+// Small window in a corner, like a streamer's face-cam
+function drawPip(c, m) {
+  const W = m.W, H = m.H, tall = H / W > 1.5, pad = Math.round(Math.min(W, H) * 0.045);
+  // keep clear of Instagram's caption area at the bottom (and the header at the top) of tall formats
+  const bottom = tall ? Math.round(H * 0.2) : pad, topGap = tall ? Math.round(H * 0.13) : pad;
+  // pipX / pipY: 0 = left / top edge, 1 = right / bottom edge of the free space
+  if (state.pipShape === "cut") {
+    const f = state.pipSize * 1.5, w = W * f, h = H * f;
+    c.drawImage(me, -pad + state.pipX * (W - w + 2 * pad), state.pipY * (H - h), w, h);
+    return;
+  }
+  const S = Math.round(Math.min(W, H) * state.pipSize * (W > H ? 1.3 : 1));
+  const x = pad + state.pipX * (W - S - 2 * pad), y = topGap + state.pipY * (H - S - bottom - topGap);
+  // crop a square around head + shoulders
+  const side = Math.min(W, H, pose.ok ? pose.r * 4.4 : Infinity);
+  const cx = pose.ok ? pose.x : W / 2, cy = pose.ok ? pose.y + pose.r * 0.85 : H / 2;
+  const sx = Math.min(W - side, Math.max(0, cx - side / 2)), sy = Math.min(H - side, Math.max(0, cy - side / 2));
+  const shape = () => {
+    c.beginPath();
+    if (state.pipShape === "circle") c.arc(x + S / 2, y + S / 2, S / 2, 0, Math.PI * 2);
+    else c.roundRect(x, y, S, S, S * 0.12);
+  };
+  c.save();
+  c.shadowColor = "rgba(0,0,0,0.28)"; c.shadowBlur = 30; c.shadowOffsetY = 8;
+  shape(); c.fillStyle = "#FAF8F3"; c.fill();
+  c.restore();
+  c.save();
+  shape(); c.clip();
+  c.drawImage(me, sx, sy, side, side, x, y, S, S);
+  c.restore();
+  c.save();
+  shape(); c.lineWidth = Math.max(6, S * 0.025); c.strokeStyle = "#FAF8F3"; c.stroke();
+  c.restore();
+}
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (video.readyState < 2) return;
+  track(now);
+  const m = videoToCanvas();
+  const pip = state.layout === "pip";
+  // A cut-out is needed for a swapped background, or for the body-only corner window
+  // (with a green/blue screen, the corner window is keyed too, so the cloth doesn't show inside it)
+  const wantCut = pip ? state.pipShape === "cut" || state.keyer !== "ai" : state.bg !== "none";
+  const cut = wantCut && buildMask(now);
+
+  // 1. me: camera (cut out if needed) + character head
+  mectx.globalCompositeOperation = "source-over";
+  mectx.clearRect(0, 0, m.W, m.H);
+  drawVideo(mectx, m);
+  if (cut) {
+    mectx.globalCompositeOperation = "destination-in";
+    mectx.save();
+    mectx.filter = "blur(1.5px)";
+    if (state.mirror) { mectx.translate(m.W, 0); mectx.scale(-1, 1); }
+    mectx.drawImage(mask, m.dx, m.dy, m.vw * m.s, m.vh * m.s);
+    mectx.restore();
+    mectx.globalCompositeOperation = "source-over";
+  }
+  drawHead(mectx, now);
+
+  // 2. screen
+  if (pip) { drawBackground(ctx, m); drawPip(ctx, m); }
+  else if (cut) { drawBackground(ctx, m); ctx.drawImage(me, 0, 0); }
+  else ctx.drawImage(me, 0, 0);
+}
+
+/* ---------- 7. Recording ---------- */
+let recorder = null, chunks = [], recStart = 0, timerId = 0, wakeLock = null, lastFile = null;
+const local = ["localhost", "127.0.0.1"].includes(location.hostname);
+function download(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+}
+function pickType() {
+  const types = ["video/mp4;codecs=avc1.640028,mp4a.40.2", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm"];
+  return types.find((t) => MediaRecorder.isTypeSupported(t)) || "";
+}
+function toggleRec() {
+  if (recorder && recorder.state === "recording") { recorder.stop(); return; }
+  const stream = canvas.captureStream(30);
+  micStream?.getAudioTracks().forEach((t) => stream.addTrack(t));
+  const type = pickType();
+  recorder = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 14e6, audioBitsPerSecond: 192e3 });
+  chunks = [];
+  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  recorder.onstop = async () => {
+    clearInterval(timerId);
+    wakeLock?.release(); wakeLock = null;
+    $("timer").style.display = "none";
+    $("rec").classList.remove("live"); $("pRec").classList.remove("live");
+    $("rec").textContent = "● 녹화 시작 (S)";
+    const ext = type.startsWith("video/mp4") ? "mp4" : "webm";
+    const blob = new Blob(chunks, { type: type || "video/webm" });
+    const t = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const name = `릴스_${t.getFullYear()}${pad(t.getMonth() + 1)}${pad(t.getDate())}_${pad(t.getHours())}${pad(t.getMinutes())}${pad(t.getSeconds())}.${ext}`;
+    lastFile = new File([blob], name, { type: blob.type });
+    if (!local) {
+      // phone / hosted page: no save server, the file goes to the phone's Download folder
+      download(blob, name);
+      status(`폰의 다운로드(Download) 폴더에 받았어요: ${name}`);
+      if (navigator.canShare?.({ files: [lastFile] })) $("pShare").style.display = "block";
+      return;
+    }
+    // start.bat's server saves it straight into 얼굴필터\녹화 as a seekable MP4
+    status(`저장 중… ${name} (길이에 따라 몇 초~몇십 초)`);
+    try {
+      const res = await fetch(`/save?name=${encodeURIComponent(name)}`, { method: "POST", body: blob });
+      const msg = await res.text();
+      if (!res.ok) throw new Error(msg);
+      status(`저장했어요: ${msg}`);
+    } catch (err) {
+      // no server (or it failed): fall back to a normal download so nothing is lost
+      download(blob, name);
+      status(`녹화 폴더에 저장 못 해서 다운로드 폴더에 받았어요: ${name} (${err.message.slice(0, 80)})`);
+    }
+  };
+  recorder.start(1000);
+  recStart = performance.now();
+  navigator.wakeLock?.request("screen").then((l) => (wakeLock = l)).catch(() => {}); // keep the phone screen on
+  $("pShare").style.display = "none";
+  $("pRec").classList.add("live");
+  $("rec").classList.add("live");
+  $("rec").textContent = "■ 녹화 멈추기 (S)";
+  $("timer").style.display = "block";
+  timerId = setInterval(() => {
+    const s = Math.floor((performance.now() - recStart) / 1000);
+    $("timer").textContent = `● ${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  }, 250);
+}
+$("rec").onclick = toggleRec;
+$("pRec").onclick = toggleRec;
+// Android share sheet: save to gallery, or send straight to Instagram
+$("pShare").onclick = () => lastFile && navigator.share({ files: [lastFile] }).catch(() => {});
+
+/* ---------- 8. Start ---------- */
+(async () => {
+  try {
+    await startCamera();
+    await startMic();
+    await listDevices();
+    // Prefer the UGREEN camera when it is plugged in
+    const ug = [...$("cam").options].find((o) => /ugreen/i.test(o.textContent));
+    if (ug && ug.selected === false) { ug.selected = true; await startCamera(ug.value); }
+    status("얼굴 인식 모델 불러오는 중…");
+    await loadTracker();
+    status("준비 완료. 크기와 위아래 슬라이더로 머리카락까지 덮이게 맞추세요.");
+  } catch (err) {
+    status("시작 실패: " + err.message + " (카메라·마이크 권한을 허용했는지 확인)");
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
