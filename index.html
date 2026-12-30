@@ -289,7 +289,13 @@ const STYLES = {
 const SPIKES = [[-17, -24, -26, -38], [-8, -28, -12, -46], [1, -29, 4, -44], [10, -27, 16, -42], [18, -23, 28, -33]];
 const HAIR = { long: 1, short: 0.55, buzz: 0.3, none: 0 };
 
-function faceImage(look, extra, opt) {
+// Nose of the side view, in head-local units, facing right
+const NOSE = "M 43 -8 L 60 -10 Q 68 -2 78 8 Q 80 17 60 17 L 43 15 Z";
+
+/* view: "front", or "turn" (three-quarter) / "side" (profile) + "L" / "R" for the way it faces on screen.
+   Everything is drawn facing right and flipped for L, except extra (?, !, Zz), which must stay readable. */
+function faceImage([look, extra, eyeExtra], opt, view = "front") {
+  const side = view.startsWith("side"), flip = view.endsWith("L") ? "scale(-1 1)" : "";
   const st = STYLES[opt.style];
   const svg = document.createElementNS(NS, "svg");
   svg.setAttribute("xmlns", NS);
@@ -307,6 +313,12 @@ function faceImage(look, extra, opt) {
   Object.entries({ cx: HEAD_X, cy: HEAD_Y, rx: HEAD_R - 8, ry: HEAD_R * OVAL - 8, fill: "#FFFFFF", stroke: st.ink, "stroke-width": 16 * st.width })
     .forEach(([a, v]) => disc.setAttribute(a, v));
   svg.appendChild(disc);
+  if (side) {
+    const nose = document.createElementNS(NS, "path"); // solid white, like the oval
+    Object.entries({ d: NOSE, fill: "#FFFFFF", transform: `translate(${HEAD_X} ${HEAD_Y}) scale(${HEAD_R / 60}) ${flip}` })
+      .forEach(([a, v]) => nose.setAttribute(a, v));
+    svg.appendChild(nose);
+  }
   document.body.appendChild(svg);
   const k = makeKit(svg, 7);
   k.group(`translate(${HEAD_X} ${HEAD_Y}) scale(${HEAD_R / 60})`, () => {
@@ -318,7 +330,8 @@ function faceImage(look, extra, opt) {
       const x2 = a + (c - a) * len, y2 = b + (d - b) * len;
       k.line(a * 2, b * 2 - lift, x2 * 2, y2 * 2 - lift, C.ink, 5);
     });
-    k.face(0, 0, 2, { stubble: false, ...look });
+    if (view === "front") { k.face(0, 0, 2, { stubble: false, ...look }); eyeExtra?.(k); }
+    else k.group(flip, () => (side ? sideFeatures : turnFeatures)(k, look, eyeExtra));
     if (extra) extra(k);
   });
   const root = svg.querySelector("g[filter]");
@@ -338,17 +351,44 @@ function faceImage(look, extra, opt) {
   img.src = url;
   return img;
 }
+// Same face parts as the front view, moved around the head
+const NO_FACE = { eyes: "none", brows: "none", mouth: "none", stubble: false };
+function turnFeatures(k, look, eyeExtra) {
+  k.group("translate(17 0) scale(0.84 1)", () => { k.face(0, 0, 2, { stubble: false, ...look, steam: false }); eyeExtra?.(k); });
+  if (look.steam) k.face(0, 0, 2, { ...NO_FACE, steam: true });
+}
+function sideFeatures(k, look, eyeExtra) {
+  const clip = (id, d) => {
+    const c = document.createElementNS(NS, "clipPath"), path = document.createElementNS(NS, "path");
+    c.id = id; path.setAttribute("d", d); c.appendChild(path); k.svg.appendChild(c);
+    return (n) => n.setAttribute("clip-path", `url(#${id})`);
+  };
+  const clipped = (fn, apply) => { let el; k.group(null, () => { el = k.dot(0, 0, 0).parentNode; fn(); }); apply(el); };
+  // near eye + brow slide to the front; the far ones fall off the edge
+  clipped(() => k.group("translate(46 0)", () => { k.face(0, 0, 2, { ...NO_FACE, eyes: look.eyes, brows: look.brows, gloom: look.gloom }); eyeExtra?.(k); }),
+    clip("nearEye", "M -60 -80 H 47 V 90 H -60 Z"));
+  clipped(() => k.group("translate(41 0)", () => k.face(0, 0, 2, { ...NO_FACE, mouth: look.mouth })),
+    clip("inHead", `M -60 0 A 60 ${60 * OVAL} 0 0 1 60 0 A 60 ${60 * OVAL} 0 0 1 -60 0 Z`));
+  if (look.vein) k.group("translate(-62 0)", () => k.face(0, 0, 2, { ...NO_FACE, vein: true }));
+  if (look.steam) k.face(0, 0, 2, { ...NO_FACE, steam: true });
+  // outline again over the mouth, then the nose opens it up
+  k.add(k.rc.ellipse(0, 0, 120, 120 * OVAL, k.o({ strokeWidth: 5 })));
+  k.solid((op) => k.rc.path(NOSE, { ...op, roughness: 0 }), "#FFFFFF");
+  k.curve([[59, -10], [68, -1], [78, 9], [74, 16], [59, 17]], C.ink, 5, { roughness: 0.5 });
+  k.curve([[-14, -6], [-24, -12], [-31, -2], [-26, 11], [-15, 13]], C.ink, 4.5, { roughness: 0.5 }); // ear
+}
 const closedEyes = (k) => { for (const sx of [-1, 1]) k.line(sx * 22 - 13, -6, sx * 22 + 13, -6, C.ink, 5, { roughness: 0.5 }); };
 
+// name: [face parts, things beside the head, things on the eyes]
 const LOOKS = {
   still: [{ eyes: "dot", brows: "flat", mouth: "flat" }],
   // mode 2: eyes open/closed x mouth closed/small/wide
   open0: [{ eyes: "dot", brows: "flat", mouth: "flat" }],
   open1: [{ eyes: "dot", brows: "flat", mouth: "o" }],
   open2: [{ eyes: "dot", brows: "flat", mouth: "grin" }],
-  shut0: [{ eyes: "none", brows: "flat", mouth: "flat" }, closedEyes],
-  shut1: [{ eyes: "none", brows: "flat", mouth: "o" }, closedEyes],
-  shut2: [{ eyes: "none", brows: "flat", mouth: "grin" }, closedEyes],
+  shut0: [{ eyes: "none", brows: "flat", mouth: "flat" }, null, closedEyes],
+  shut1: [{ eyes: "none", brows: "flat", mouth: "o" }, null, closedEyes],
+  shut2: [{ eyes: "none", brows: "flat", mouth: "grin" }, null, closedEyes],
 };
 
 /* Expressions. look = brows/eyes/extras, mouth = still pose, mouths = closed/small/wide while talking (mode 4).
@@ -373,17 +413,17 @@ const EXPR = {
   blank: { key: "u", look: { eyes: "dot", brows: "flat" }, mouth: "o", mouths: ["o", "o", "grin"], extra: dots },
   broken: { key: "i", look: { eyes: "x", brows: "worried", gloom: true }, mouth: "wavy", mouths: ["wavy", "o", "grin"], blinks: false },
   smug: { key: "o", look: { eyes: "half", brows: "raised" }, mouth: "smirk", mouths: ["smirk", "smile", "grin"], extra: shine },
-  cry: { key: "p", look: { eyes: "dead", brows: "worried" }, mouth: "frown", mouths: ["frown", "wavy", "grin"], extra: tears },
-  sleepy: { key: "z", look: { eyes: "none", brows: "flat" }, mouth: "flat", mouths: ["flat", "o", "o"], extra: (k) => { closedEyes(k); zzz(k); }, blinks: false },
+  cry: { key: "p", look: { eyes: "dead", brows: "worried" }, mouth: "frown", mouths: ["frown", "wavy", "grin"], eyeExtra: tears },
+  sleepy: { key: "z", look: { eyes: "none", brows: "flat" }, mouth: "flat", mouths: ["flat", "o", "o"], extra: zzz, eyeExtra: closedEyes, blinks: false },
   idea: { key: "x", look: { eyes: "wide", brows: "raised" }, mouth: "smile", mouths: ["smile", "o", "grin"], extra: bang },
 };
 for (const [name, t] of Object.entries(EXPR)) {
-  LOOKS[name] = [{ ...t.look, mouth: t.mouth }, t.extra];
+  LOOKS[name] = [{ ...t.look, mouth: t.mouth }, t.extra, t.eyeExtra];
   t.mouths.forEach((mouth, i) => {
-    LOOKS[`${name}_open${i}`] = [{ ...t.look, mouth }, t.extra];
+    LOOKS[`${name}_open${i}`] = [{ ...t.look, mouth }, t.extra, t.eyeExtra];
     LOOKS[`${name}_shut${i}`] = t.blinks === false
-      ? [{ ...t.look, mouth }, t.extra]
-      : [{ ...t.look, eyes: "none", mouth }, (k) => { closedEyes(k); t.extra?.(k); }];
+      ? [{ ...t.look, mouth }, t.extra, t.eyeExtra]
+      : [{ ...t.look, eyes: "none", mouth }, t.extra, (k) => { closedEyes(k); t.eyeExtra?.(k); }];
   });
 }
 const cache = {};
@@ -392,11 +432,14 @@ function buildFaces() {
   const key = state.style + "|" + state.hair;
   if (!cache[key]) {
     cache[key] = {};
-    for (const [name, [look, extra]] of Object.entries(LOOKS)) cache[key][name] = faceImage(look, extra, state);
+    for (const [name, look] of Object.entries(LOOKS)) cache[key][name] = faceImage(look, state);
   }
   FACES = cache[key];
   window.__faces = FACES; // for checking the pictures from devtools
 }
+
+// Turned heads are drawn the first time they are needed (all of them up front would make the page slow to start)
+const faceFor = (name, view) => (view === "front" ? FACES[name] : (FACES[`${name}@${view}`] ??= faceImage(LOOKS[name], state, view)));
 
 /* ---------- 2. State + controls ---------- */
 const state = { mode: 2, expr: "live", aspect: "portrait", mirror: true, size: 1.32, up: 0.25, style: "bold", hair: "short", bg: "none",
@@ -677,7 +720,7 @@ function cutOut(now) {
 }
 
 // One slot per person: smoothed head pose in canvas pixels, plus their own mouth / blink
-const newPerson = () => ({ x: 0, y: 0, r: 0, a: 0, jaw: 0, blink: 0, lastSeen: -1e9 });
+const newPerson = () => ({ x: 0, y: 0, r: 0, a: 0, yaw: 0, jaw: 0, blink: 0, turn: 0, img: null, lastSeen: -1e9 });
 const people = [newPerson(), newPerson()];
 // A head stays on screen briefly if tracking blinks out, so the real face doesn't flash
 const KEEP_MS = 700;
@@ -728,12 +771,17 @@ function measure(lm, m, shapes) {
   const cx = (top[0] + chin[0]) / 2, cy = (top[1] + chin[1]) / 2;
   // centre nudged toward the forehead so the oval also covers the hair
   const ux = Math.sin(a), uy = -Math.cos(a);
+  // How far the head is turned: one cheek is further from the camera than the other. + = faces right on screen
+  const turned = Math.atan2((lm[454].z - lm[234].z) * m.vw * m.s, w), yaw = state.mirror ? -turned : turned;
+  // forehead and chin sit at the front of the head, so in profile the oval moves back to cover the hair behind
+  const back = h * 0.4 * Math.sin(yaw);
   const bs = {};
   shapes?.categories.forEach((c) => (bs[c.categoryName] = c.score));
   return {
-    x: cx + ux * h * state.up, y: cy + uy * h * state.up, a,
+    x: cx + ux * h * state.up - Math.cos(a) * back, y: cy + uy * h * state.up - Math.sin(a) * back, a, yaw,
     r: 0.5 * Math.max(w, h * 0.95) * state.size,
-    jaw: bs.jawOpen ?? 0, blink: Math.max(bs.eyeBlinkLeft ?? 0, bs.eyeBlinkRight ?? 0),
+    // turned away, only the near eye can be trusted
+    jaw: bs.jawOpen ?? 0, blink: Math.max(turned > 0.6 ? 0 : bs.eyeBlinkLeft ?? 0, turned < -0.6 ? 0 : bs.eyeBlinkRight ?? 0),
   };
 }
 
@@ -752,6 +800,7 @@ function matchPeople(found, now) {
     usedP.add(p); usedF.add(f);
     p.x = ease(p.x, f.x, 0.55); p.y = ease(p.y, f.y, 0.55);
     p.r = ease(p.r, f.r, 0.35); p.a = easeAngle(p.a, f.a, 0.4);
+    p.yaw = ease(p.yaw, f.yaw, 0.5);
     p.jaw = ease(p.jaw, f.jaw, 0.6); p.blink = f.blink;
     p.lastSeen = now;
   }
@@ -760,17 +809,29 @@ function matchPeople(found, now) {
     if (usedF.has(f)) continue;
     const slot = people.slice(0, state.count).filter((p) => !usedP.has(p)).sort((a, b) => a.lastSeen - b.lastSeen)[0];
     usedP.add(slot);
-    Object.assign(slot, f, { lastSeen: now });
+    Object.assign(slot, f, { turn: 0, img: null, lastSeen: now });
   }
 }
 
-function currentFace(p) {
-  if (state.mode === 1) return FACES.still;
+function faceName(p) {
+  if (state.mode === 1) return "still";
   const eyes = p.blink > 0.45 ? "shut" : "open";
   const mouth = p.jaw > 0.32 ? 2 : p.jaw > 0.1 ? 1 : 0;
-  if (state.mode === 3 && state.expr !== "live") return FACES[state.expr];
-  if (state.mode === 4 && state.expr !== "live") return FACES[`${state.expr}_${eyes}${mouth}`];
-  return FACES[eyes + mouth];
+  if (state.mode === 3 && state.expr !== "live") return state.expr;
+  if (state.mode === 4 && state.expr !== "live") return `${state.expr}_${eyes}${mouth}`;
+  return eyes + mouth;
+}
+// Front -> three-quarter at 22 degrees -> profile at 45. Turning back needs 6 degrees more, so it doesn't flicker at the border.
+const TURN_AT = [22, 45], TURN_SLACK = 6;
+function currentFace(p) {
+  const deg = Math.abs(p.yaw) * 180 / Math.PI;
+  while (p.turn < 2 && deg > TURN_AT[p.turn]) p.turn++;
+  while (p.turn > 0 && deg < TURN_AT[p.turn - 1] - TURN_SLACK) p.turn--;
+  const view = ["front", "turn", "side"][p.turn] + (p.turn ? (p.yaw > 0 ? "R" : "L") : "");
+  const name = faceName(p), img = faceFor(name, view);
+  // a picture that is still loading: hold the previous one, never show the real face
+  if (img.complete) p.img = img;
+  return p.img ?? FACES[name];
 }
 
 /* ---------- 6. Draw loop ---------- */
