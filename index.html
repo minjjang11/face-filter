@@ -121,6 +121,15 @@
   </div>
 
   <div>
+    <h2>인원</h2>
+    <div class="row" id="counts">
+      <button data-count="1">1명</button>
+      <button data-count="2" class="on">2명까지</button>
+    </div>
+    <p style="font-size:12px;color:var(--muted);margin-top:6px">혼자 찍을 때 화면이 버벅이거나 뒤에 있는 얼굴까지 잡히면 1명으로 바꿔요.</p>
+  </div>
+
+  <div>
     <h2>얼굴 맞추기</h2>
     <label>크기 <span id="sizeV"></span></label>
     <input type="range" id="size" min="1.0" max="1.8" step="0.02" value="1.32">
@@ -391,7 +400,7 @@ function buildFaces() {
 
 /* ---------- 2. State + controls ---------- */
 const state = { mode: 2, expr: "live", aspect: "portrait", mirror: true, size: 1.32, up: 0.25, style: "bold", hair: "short", bg: "none",
-  layout: "full", pipShape: "circle", pipSpot: "br", pipSize: 0.38, pipX: 1, pipY: 1, keyer: "ai", keyStrength: 0.12 };
+  layout: "full", pipShape: "circle", pipSpot: "br", pipSize: 0.38, pipX: 1, pipY: 1, keyer: "ai", keyStrength: 0.12, count: 2 };
 buildFaces();
 
 function pick(groupId, attr, value) {
@@ -407,6 +416,7 @@ onPick("exprs", (b) => setExpr(b.dataset.expr));
 onPick("aspects", (b) => setAspect(b.dataset.aspect));
 onPick("styles", (b) => { state.style = b.dataset.style; pick("styles", "style", state.style); buildFaces(); });
 onPick("hairs", (b) => { state.hair = b.dataset.hair; pick("hairs", "hair", state.hair); buildFaces(); });
+onPick("counts", (b) => { state.count = Number(b.dataset.count); pick("counts", "count", state.count); landmarker?.setOptions({ numFaces: state.count }); });
 onPick("bgs", (b) => {
   if (b.dataset.bg === "media" && !bgMedia) { $("bgFile").click(); return; }
   setBg(b.dataset.bg);
@@ -593,7 +603,7 @@ async function loadTracker() {
       delegate: d,
     },
     runningMode: "VIDEO",
-    numFaces: 1,
+    numFaces: state.count,
     outputFaceBlendshapes: true,
   }));
 }
@@ -666,10 +676,13 @@ function cutOut(now) {
   return true;
 }
 
-// Smoothed head pose in canvas pixels
-const pose = { x: 0, y: 0, r: 0, a: 0, ok: false, lastSeen: -1e9 };
-let trackErr = false;
-const live = { jaw: 0, blink: 0 };
+// One slot per person: smoothed head pose in canvas pixels, plus their own mouth / blink
+const newPerson = () => ({ x: 0, y: 0, r: 0, a: 0, jaw: 0, blink: 0, lastSeen: -1e9 });
+const people = [newPerson(), newPerson()];
+// A head stays on screen briefly if tracking blinks out, so the real face doesn't flash
+const KEEP_MS = 700;
+const visible = (now) => people.slice(0, state.count).filter((p) => now - p.lastSeen <= KEEP_MS);
+let trackErr = false, viewKey = "";
 const ease = (cur, next, k) => cur + (next - cur) * k;
 
 function videoToCanvas() {
@@ -683,9 +696,21 @@ function track(now) {
   let res;
   try { res = landmarker.detectForVideo(video, now); }
   catch (err) { if (!trackErr) status("얼굴 인식 오류: " + err.message); trackErr = true; return; }
-  const lm = res.faceLandmarks?.[0];
-  if (!lm) return;
   const m = videoToCanvas();
+  // Mirror / aspect changed: old positions mean nothing any more, start over
+  const key = [state.mirror, state.count, m.W, m.H].join();
+  if (key !== viewKey) { viewKey = key; people.forEach((p) => (p.lastSeen = -1e9)); }
+  const found = [];
+  (res.faceLandmarks ?? []).slice(0, state.count).forEach((lm, i) => {
+    const f = measure(lm, m, res.faceBlendshapes?.[i]);
+    // the same face reported twice is not a second person
+    if (!found.some((o) => Math.hypot(o.x - f.x, o.y - f.y) < o.r * 0.4)) found.push(f);
+  });
+  matchPeople(found, now);
+}
+
+// Head position, size, tilt and expression of one detected face
+function measure(lm, m, shapes) {
   const P = (i) => {
     let x = m.dx + lm[i].x * m.vw * m.s;
     const y = m.dy + lm[i].y * m.vh * m.s;
@@ -700,23 +725,46 @@ function track(now) {
   const cx = (top[0] + chin[0]) / 2, cy = (top[1] + chin[1]) / 2;
   // centre nudged toward the forehead so the oval also covers the hair
   const ux = Math.sin(a), uy = -Math.cos(a);
-  const nx = cx + ux * h * state.up, ny = cy + uy * h * state.up;
-  const nr = 0.5 * Math.max(w, h * 0.95) * state.size;
-  if (!pose.ok) Object.assign(pose, { x: nx, y: ny, r: nr, a, ok: true });
-  pose.x = ease(pose.x, nx, 0.55); pose.y = ease(pose.y, ny, 0.55);
-  pose.r = ease(pose.r, nr, 0.35); pose.a = ease(pose.a, a, 0.4);
-  pose.lastSeen = now;
-
   const bs = {};
-  res.faceBlendshapes?.[0]?.categories.forEach((c) => (bs[c.categoryName] = c.score));
-  live.jaw = ease(live.jaw, bs.jawOpen ?? 0, 0.6);
-  live.blink = Math.max(bs.eyeBlinkLeft ?? 0, bs.eyeBlinkRight ?? 0);
+  shapes?.categories.forEach((c) => (bs[c.categoryName] = c.score));
+  return {
+    x: cx + ux * h * state.up, y: cy + uy * h * state.up, a,
+    r: 0.5 * Math.max(w, h * 0.95) * state.size,
+    jaw: bs.jawOpen ?? 0, blink: Math.max(bs.eyeBlinkLeft ?? 0, bs.eyeBlinkRight ?? 0),
+  };
 }
 
-function currentFace() {
+// The model may list the faces in a different order every frame, so each face goes to the nearest
+// person from the last frame. Otherwise the two heads would swap places.
+function matchPeople(found, now) {
+  const pairs = [];
+  for (const p of visible(now)) for (const f of found) {
+    const d = Math.hypot(p.x - f.x, p.y - f.y);
+    if (d < 2.5 * Math.max(p.r, f.r)) pairs.push({ p, f, d });
+  }
+  pairs.sort((a, b) => a.d - b.d);
+  const usedP = new Set(), usedF = new Set();
+  for (const { p, f } of pairs) {
+    if (usedP.has(p) || usedF.has(f)) continue;
+    usedP.add(p); usedF.add(f);
+    p.x = ease(p.x, f.x, 0.55); p.y = ease(p.y, f.y, 0.55);
+    p.r = ease(p.r, f.r, 0.35); p.a = ease(p.a, f.a, 0.4);
+    p.jaw = ease(p.jaw, f.jaw, 0.6); p.blink = f.blink;
+    p.lastSeen = now;
+  }
+  // Somebody new: take the slot that has been empty the longest, and appear right on the face
+  for (const f of found) {
+    if (usedF.has(f)) continue;
+    const slot = people.slice(0, state.count).filter((p) => !usedP.has(p)).sort((a, b) => a.lastSeen - b.lastSeen)[0];
+    usedP.add(slot);
+    Object.assign(slot, f, { lastSeen: now });
+  }
+}
+
+function currentFace(p) {
   if (state.mode === 1) return FACES.still;
-  const eyes = live.blink > 0.45 ? "shut" : "open";
-  const mouth = live.jaw > 0.32 ? 2 : live.jaw > 0.1 ? 1 : 0;
+  const eyes = p.blink > 0.45 ? "shut" : "open";
+  const mouth = p.jaw > 0.32 ? 2 : p.jaw > 0.1 ? 1 : 0;
   if (state.mode === 3 && state.expr !== "live") return FACES[state.expr];
   if (state.mode === 4 && state.expr !== "live") return FACES[`${state.expr}_${eyes}${mouth}`];
   return FACES[eyes + mouth];
@@ -737,15 +785,20 @@ function drawCover(c, el, W, H) {
   c.drawImage(el, (W - iw * s) / 2, (H - ih * s) / 2, iw * s, ih * s);
 }
 
-function drawHead(c, now) {
-  // Keep the head on screen briefly if tracking blinks out, so the real face doesn't flash
-  if (!pose.ok || now - pose.lastSeen > 700) return;
-  const img = currentFace();
+// Closer (bigger) head goes on top; it has to be clearly bigger to switch, so similar sizes don't flicker
+let front = people[0];
+function drawHeads(c, now) {
+  const list = visible(now);
+  for (const p of list) if (!list.includes(front) || p.r > front.r * 1.15) front = p;
+  list.sort((a, b) => (a === front) - (b === front)).forEach((p) => drawHead(c, p));
+}
+function drawHead(c, p) {
+  const img = currentFace(p);
   if (!img.complete) return;
-  const k = pose.r / HEAD_R;
+  const k = p.r / HEAD_R;
   c.save();
-  c.translate(pose.x, pose.y);
-  c.rotate(pose.a);
+  c.translate(p.x, p.y);
+  c.rotate(p.a);
   c.drawImage(img, -HEAD_X * k, -HEAD_Y * k, IMG_W * k, IMG_H * k);
   c.restore();
 }
@@ -767,8 +820,23 @@ function drawBackground(c, m) {
   }
   else { c.fillStyle = state.bg === "ink" ? "#1F1C1A" : "#FAF8F3"; c.fillRect(0, 0, m.W, m.H); }
 }
+// Square around everybody's head + shoulders, for the corner window. Eases, so it doesn't jump when someone joins or leaves.
+let crop = null;
+function pipCrop(m, now) {
+  const list = visible(now), max = Math.min(m.W, m.H);
+  if (list.length) {
+    const x0 = Math.min(...list.map((p) => p.x - p.r * 2.2)), x1 = Math.max(...list.map((p) => p.x + p.r * 2.2));
+    const y0 = Math.min(...list.map((p) => p.y - p.r * 1.35)), y1 = Math.max(...list.map((p) => p.y + p.r * 3.05));
+    const next = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, side: Math.min(max, Math.max(x1 - x0, y1 - y0)) };
+    if (!crop) crop = next;
+    else for (const k in next) crop[k] = ease(crop[k], next[k], 0.3);
+  }
+  const { x, y, side: want } = crop ?? { x: m.W / 2, y: m.H / 2, side: max };
+  const side = Math.min(max, want);
+  return { side, sx: Math.min(m.W - side, Math.max(0, x - side / 2)), sy: Math.min(m.H - side, Math.max(0, y - side / 2)) };
+}
 // Small window in a corner, like a streamer's face-cam
-function drawPip(c, m) {
+function drawPip(c, m, now) {
   const W = m.W, H = m.H, tall = H / W > 1.5, pad = Math.round(Math.min(W, H) * 0.045);
   // keep clear of Instagram's caption area at the bottom (and the header at the top) of tall formats
   const bottom = tall ? Math.round(H * 0.2) : pad, topGap = tall ? Math.round(H * 0.13) : pad;
@@ -780,10 +848,7 @@ function drawPip(c, m) {
   }
   const S = Math.round(Math.min(W, H) * state.pipSize * (W > H ? 1.3 : 1));
   const x = pad + state.pipX * (W - S - 2 * pad), y = topGap + state.pipY * (H - S - bottom - topGap);
-  // crop a square around head + shoulders
-  const side = Math.min(W, H, pose.ok ? pose.r * 4.4 : Infinity);
-  const cx = pose.ok ? pose.x : W / 2, cy = pose.ok ? pose.y + pose.r * 0.85 : H / 2;
-  const sx = Math.min(W - side, Math.max(0, cx - side / 2)), sy = Math.min(H - side, Math.max(0, cy - side / 2));
+  const { side, sx, sy } = pipCrop(m, now);
   const shape = () => {
     c.beginPath();
     if (state.pipShape === "circle") c.arc(x + S / 2, y + S / 2, S / 2, 0, Math.PI * 2);
@@ -826,10 +891,10 @@ function frame(now) {
     mectx.restore();
     mectx.globalCompositeOperation = "source-over";
   }
-  drawHead(mectx, now);
+  drawHeads(mectx, now);
 
   // 2. screen
-  if (pip) { drawBackground(ctx, m); drawPip(ctx, m); }
+  if (pip) { drawBackground(ctx, m); drawPip(ctx, m, now); }
   else if (cut) { drawBackground(ctx, m); ctx.drawImage(me, 0, 0); }
   else ctx.drawImage(me, 0, 0);
 }
