@@ -289,8 +289,8 @@ const STYLES = {
 const SPIKES = [[-17, -24, -26, -38], [-8, -28, -12, -46], [1, -29, 4, -44], [10, -27, 16, -42], [18, -23, 28, -33]];
 const HAIR = { long: 1, short: 0.55, buzz: 0.3, none: 0 };
 
-// Nose of the side view, in head-local units, facing right
-const NOSE = "M 43 -8 L 60 -10 Q 68 -2 78 8 Q 80 17 60 17 L 43 15 Z";
+// Side-view head in head-local units, facing right: the same oval, with the nose growing out of it in one line
+const PROFILE = `M 57.7 -20 C 59 -11 65 -6 71 1 C 77 8 75 17 66 17 C 61 17 58 19 57.5 22 A 60 ${60 * OVAL} 0 1 1 57.7 -20 Z`;
 
 /* view: "front", "back", or "turn" (three-quarter) / "side" (profile) + "L" / "R" for the way it faces on screen.
    Everything is drawn facing right and flipped for L, except extra (?, !, Zz), which must stay readable. */
@@ -308,22 +308,23 @@ function faceImage([look, extra, eyeExtra], opt, view = "front") {
     svg.appendChild(f);
   }
   // Solid white oval outside any texture, so the real face never shows through the grain
-  const disc = document.createElementNS(NS, "ellipse");
   // ...with a solid ink rim, so wherever the wobbly crayon outline drifts inward, ink shows instead of white
-  Object.entries({ cx: HEAD_X, cy: HEAD_Y, rx: HEAD_R - 8, ry: HEAD_R * OVAL - 8, fill: "#FFFFFF", stroke: st.ink, "stroke-width": 16 * st.width })
-    .forEach(([a, v]) => disc.setAttribute(a, v));
+  const disc = document.createElementNS(NS, side ? "path" : "ellipse");
+  const px = HEAD_R / 60, inset = 1 - 8 / HEAD_R;
+  Object.entries({
+    fill: "#FFFFFF", stroke: st.ink, "stroke-linejoin": "round",
+    ...(side
+      ? { d: PROFILE, transform: `translate(${HEAD_X} ${HEAD_Y}) scale(${px * inset}) ${flip}`, "stroke-width": 16 / (px * inset) } // a path: gets the style's width further down
+      : { cx: HEAD_X, cy: HEAD_Y, rx: HEAD_R - 8, ry: HEAD_R * OVAL - 8, "stroke-width": 16 * st.width }),
+  }).forEach(([a, v]) => disc.setAttribute(a, v));
   svg.appendChild(disc);
-  if (side) {
-    const nose = document.createElementNS(NS, "path"); // solid white, like the oval
-    Object.entries({ d: NOSE, fill: "#FFFFFF", transform: `translate(${HEAD_X} ${HEAD_Y}) scale(${HEAD_R / 60}) ${flip}` })
-      .forEach(([a, v]) => nose.setAttribute(a, v));
-    svg.appendChild(nose);
-  }
   document.body.appendChild(svg);
   const k = makeKit(svg, 7);
   k.group(`translate(${HEAD_X} ${HEAD_Y}) scale(${HEAD_R / 60})`, () => {
-    k.solid((op) => k.rc.ellipse(0, 0, 120, 120 * OVAL, op), "#FFFFFF");
-    k.add(k.rc.ellipse(0, 0, 120, 120 * OVAL, k.o({ strokeWidth: 5 })));
+    if (!side) { // the side view draws its own outline, over the mouth
+      k.solid((op) => k.rc.ellipse(0, 0, 120, 120 * OVAL, op), "#FFFFFF");
+      k.add(k.rc.ellipse(0, 0, 120, 120 * OVAL, k.o({ strokeWidth: 5 })));
+    }
     const lift = 60 * (OVAL - 1); // hair sits on top of the taller oval
     const len = HAIR[opt.hair];
     if (len) SPIKES.forEach(([a, b, c, d]) => {
@@ -376,17 +377,14 @@ function sideFeatures(k, look, eyeExtra) {
   };
   const clipped = (fn, apply) => { let el; k.group(null, () => { el = k.dot(0, 0, 0).parentNode; fn(); }); apply(el); };
   // near eye + brow slide to the front; the far ones fall off the edge
-  clipped(() => k.group("translate(46 0)", () => { k.face(0, 0, 2, { ...NO_FACE, eyes: look.eyes, brows: look.brows, gloom: look.gloom }); eyeExtra?.(k); }),
-    clip("nearEye", "M -60 -80 H 47 V 90 H -60 Z"));
-  clipped(() => k.group("translate(41 0)", () => k.face(0, 0, 2, { ...NO_FACE, mouth: look.mouth })),
+  clipped(() => k.group("translate(42 0)", () => { k.face(0, 0, 2, { ...NO_FACE, eyes: look.eyes, brows: look.brows, gloom: look.gloom }); eyeExtra?.(k); }),
+    clip("nearEye", "M -60 -80 H 45 V 90 H -60 Z"));
+  clipped(() => k.group("translate(33 0) scale(0.72 1)", () => k.face(0, 0, 2, { ...NO_FACE, mouth: look.mouth })),
     clip("inHead", `M -60 0 A 60 ${60 * OVAL} 0 0 1 60 0 A 60 ${60 * OVAL} 0 0 1 -60 0 Z`));
   if (look.vein) k.group("translate(-62 0)", () => k.face(0, 0, 2, { ...NO_FACE, vein: true }));
   if (look.steam) k.face(0, 0, 2, { ...NO_FACE, steam: true });
-  // outline again over the mouth, then the nose opens it up
-  k.add(k.rc.ellipse(0, 0, 120, 120 * OVAL, k.o({ strokeWidth: 5 })));
-  k.solid((op) => k.rc.path(NOSE, { ...op, roughness: 0 }), "#FFFFFF");
-  k.curve([[59, -10], [68, -1], [78, 9], [74, 16], [59, 17]], C.ink, 5, { roughness: 0.5 });
-  k.curve([[-14, -6], [-24, -12], [-31, -2], [-26, 11], [-15, 13]], C.ink, 4.5, { roughness: 0.5 }); // ear
+  k.add(k.rc.path(PROFILE, k.o({ strokeWidth: 5, roughness: 0.8, bowing: 0.5 }))).setAttribute("stroke-linecap", "round");
+  k.add(k.rc.path("M -14 -7 C -19 -17 -33 -14 -33 -1 C -33 11 -22 16 -15 8", k.o({ strokeWidth: 4.5, roughness: 0.4 }))); // ear
 }
 const closedEyes = (k) => { for (const sx of [-1, 1]) k.line(sx * 22 - 13, -6, sx * 22 + 13, -6, C.ink, 5, { roughness: 0.5 }); };
 
