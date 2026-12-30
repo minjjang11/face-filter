@@ -263,7 +263,7 @@
 </svg>
 
 <script type="module">
-import { FaceLandmarker, ImageSegmenter, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+import { FaceLandmarker, PoseLandmarker, ImageSegmenter, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
 
 const $ = (id) => document.getElementById(id);
 // settings sheet is usually closed on the phone, so messages also show on the picture for a few seconds
@@ -292,7 +292,7 @@ const HAIR = { long: 1, short: 0.55, buzz: 0.3, none: 0 };
 // Nose of the side view, in head-local units, facing right
 const NOSE = "M 43 -8 L 60 -10 Q 68 -2 78 8 Q 80 17 60 17 L 43 15 Z";
 
-/* view: "front", or "turn" (three-quarter) / "side" (profile) + "L" / "R" for the way it faces on screen.
+/* view: "front", "back", or "turn" (three-quarter) / "side" (profile) + "L" / "R" for the way it faces on screen.
    Everything is drawn facing right and flipped for L, except extra (?, !, Zz), which must stay readable. */
 function faceImage([look, extra, eyeExtra], opt, view = "front") {
   const side = view.startsWith("side"), flip = view.endsWith("L") ? "scale(-1 1)" : "";
@@ -331,6 +331,7 @@ function faceImage([look, extra, eyeExtra], opt, view = "front") {
       k.line(a * 2, b * 2 - lift, x2 * 2, y2 * 2 - lift, C.ink, 5);
     });
     if (view === "front") { k.face(0, 0, 2, { stubble: false, ...look }); eyeExtra?.(k); }
+    else if (view === "back") backOfHead(k, look, len);
     else k.group(flip, () => (side ? sideFeatures : turnFeatures)(k, look, eyeExtra));
     if (extra) extra(k);
   });
@@ -355,6 +356,16 @@ function faceImage([look, extra, eyeExtra], opt, view = "front") {
 const NO_FACE = { eyes: "none", brows: "none", mouth: "none", stubble: false };
 function turnFeatures(k, look, eyeExtra) {
   k.group("translate(17 0) scale(0.84 1)", () => { k.face(0, 0, 2, { stubble: false, ...look, steam: false }); eyeExtra?.(k); });
+  if (look.steam) k.face(0, 0, 2, { ...NO_FACE, steam: true });
+}
+// No face from behind: just rows of short hair (nothing for "no hair")
+function backOfHead(k, look, len) {
+  if (len) [[-46, 5], [-27, 6], [-8, 5]].forEach(([y, n], row) => {
+    for (let i = 0; i < n; i++) {
+      const x = (i - (n - 1) / 2) * 15;
+      k.line(x, y, x * 1.12 + (row % 2 ? 2 : -2), y + 9 + 5 * len, C.ink, 4.5, { roughness: 0.6 });
+    }
+  });
   if (look.steam) k.face(0, 0, 2, { ...NO_FACE, steam: true });
 }
 function sideFeatures(k, look, eyeExtra) {
@@ -459,7 +470,7 @@ onPick("exprs", (b) => setExpr(b.dataset.expr));
 onPick("aspects", (b) => setAspect(b.dataset.aspect));
 onPick("styles", (b) => { state.style = b.dataset.style; pick("styles", "style", state.style); buildFaces(); });
 onPick("hairs", (b) => { state.hair = b.dataset.hair; pick("hairs", "hair", state.hair); buildFaces(); });
-onPick("counts", (b) => { state.count = Number(b.dataset.count); pick("counts", "count", state.count); landmarker?.setOptions({ numFaces: state.count }); });
+onPick("counts", (b) => { state.count = Number(b.dataset.count); pick("counts", "count", state.count); landmarker?.setOptions({ numFaces: state.count }); poser?.setOptions({ numPoses: state.count }); });
 onPick("bgs", (b) => {
   if (b.dataset.bg === "media" && !bgMedia) { $("bgFile").click(); return; }
   setBg(b.dataset.bg);
@@ -650,6 +661,21 @@ async function loadTracker() {
     outputFaceBlendshapes: true,
   }));
 }
+// Second tracker: finds the head from ears + shoulders, so it keeps working in full profile and from behind,
+// where the face model lets go. Loaded after the camera is already running.
+let poser = null, lastPose = -1e9;
+async function loadPoser() {
+  try {
+    poser = await withFallback((d) => PoseLandmarker.createFromOptions(files, {
+      baseOptions: {
+        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task",
+        delegate: d,
+      },
+      runningMode: "VIDEO",
+      numPoses: state.count,
+    }));
+  } catch (err) { status("뒷모습 인식 모델을 못 불러왔어요. 앞·옆모습은 그대로 돼요: " + err.message); }
+}
 async function loadSegmenter() {
   if (segmenter || segLoading || !files) return;
   segLoading = true;
@@ -720,11 +746,12 @@ function cutOut(now) {
 }
 
 // One slot per person: smoothed head pose in canvas pixels, plus their own mouth / blink
-const newPerson = () => ({ x: 0, y: 0, r: 0, a: 0, yaw: 0, jaw: 0, blink: 0, turn: 0, img: null, lastSeen: -1e9 });
+const newPerson = () => ({ x: 0, y: 0, r: 0, a: 0, yaw: 0, jaw: 0, blink: 0, turn: 0, img: null, fit: 1, faceSeen: -1e9, lastSeen: -1e9 });
 const people = [newPerson(), newPerson()];
 // A head stays on screen briefly if tracking blinks out, so the real face doesn't flash
-const KEEP_MS = 700;
-const visible = (now) => people.slice(0, state.count).filter((p) => now - p.lastSeen <= KEEP_MS);
+// (longer once it is turned away: that is when tracking is weakest)
+const keepMs = (p) => (p.turn >= 2 ? 1500 : 700);
+const visible = (now) => people.slice(0, state.count).filter((p) => now - p.lastSeen <= keepMs(p));
 let trackErr = false, viewKey = "";
 const ease = (cur, next, k) => cur + (next - cur) * k;
 // turn the short way round, so going past 180 degrees doesn't spin the head
@@ -751,9 +778,89 @@ function track(now) {
     // the same face reported twice is not a second person
     if (!found.some((o) => Math.hypot(o.x - f.x, o.y - f.y) < o.r * 0.4)) found.push(f);
   });
-  matchPeople(found, now);
+  const seen = matchPeople(found, now);
+  trackBodies(m, now, seen);
 }
 
+/* Body tracker. Only runs when it can help, because it costs time on a phone:
+   someone's face was just lost, someone is in profile (about to be lost), or twice a second to notice a person who walks in backwards. */
+function trackBodies(m, now, seen) {
+  if (!poser) return;
+  const lost = visible(now).filter((p) => !seen.has(p) && (p.turn > 0 || now - p.faceSeen > 120));
+  const turned = [...seen].some((p) => p.turn >= 2);
+  const lookAround = seen.size < state.count && now - lastPose > 500;
+  if (!lost.length && !turned && !lookAround) return;
+  lastPose = now;
+  let res;
+  try { res = poser.detectForVideo(video, now); }
+  catch (err) { poser = null; status("뒷모습 인식 오류: " + err.message); return; }
+  const heads = [];
+  for (const lm of (res.landmarks ?? []).slice(0, state.count)) {
+    const f = measureBody(lm, m);
+    if (f && !heads.some((o) => Math.hypot(o.x - f.x, o.y - f.y) < o.r * 0.8)) heads.push(f);
+  }
+  const used = new Set(seen);
+  // bodies whose face is tracked: only learn how big this person's head is compared to their body
+  const free = heads.filter((f) => {
+    const p = [...seen].find((q) => Math.hypot(q.x - f.x, q.y - f.y) < Math.max(q.r, f.r));
+    if (p) p.fit = ease(p.fit, Math.min(1.6, Math.max(0.6, p.r / f.r)), 0.2);
+    return !p;
+  });
+  const pairs = [];
+  for (const p of lost) for (const f of free) {
+    const d = Math.hypot(p.x - f.x, p.y - f.y);
+    if (d < 2.5 * Math.max(p.r, f.r)) pairs.push({ p, f, d });
+  }
+  pairs.sort((a, b) => a.d - b.d);
+  const taken = new Set();
+  for (const { p, f } of pairs) {
+    if (used.has(p) || taken.has(f)) continue;
+    used.add(p); taken.add(f);
+    p.x = ease(p.x, f.x, 0.5); p.y = ease(p.y, f.y, 0.5);
+    p.r = ease(p.r, f.r * p.fit, 0.15); p.a = easeAngle(p.a, f.a, 0.2); p.yaw = easeAngle(p.yaw, f.yaw, 0.3);
+    p.jaw = ease(p.jaw, 0, 0.3); p.blink = 0;
+    p.lastSeen = now;
+  }
+  // Somebody new, seen from behind. A slot still shown for a lost person is not reused, so one body never gets two heads.
+  for (const f of free) {
+    if (taken.has(f) || !f.sure) continue;
+    const slot = people.slice(0, state.count).find((p) => !used.has(p) && now - p.lastSeen > keepMs(p));
+    if (!slot) break;
+    used.add(slot);
+    const { sure, ...head } = f;
+    Object.assign(slot, head, { turn: 0, img: null, fit: 1, jaw: 0, blink: 0, lastSeen: now });
+  }
+}
+
+// Head position, size, tilt and direction from one body (0 nose, 7/8 ears, 11/12 shoulders)
+function measureBody(lm, m) {
+  const P = (i) => {
+    const x = m.dx + lm[i].x * m.vw * m.s;
+    return [state.mirror ? m.W - x : x, m.dy + lm[i].y * m.vh * m.s, lm[i].z * m.vw * m.s];
+  };
+  const mid = (p, q) => p.map((v, i) => (v + q[i]) / 2);
+  const nose = P(0), earL = P(7), earR = P(8), ears = mid(earL, earR), neck = mid(P(11), P(12));
+  const D = Math.hypot(ears[0] - neck[0], ears[1] - neck[1]); // ears to shoulders: the same from every side
+  if (D < 8) return null;
+  // Tilt follows the neck, except for the first 25 degrees: leaning forward in profile is not a tilted head
+  const lean = Math.atan2(ears[0] - neck[0], neck[1] - ears[1]), slack = 25 * Math.PI / 180;
+  const a = Math.sign(lean) * Math.max(0, Math.abs(lean) - slack);
+  // Direction, all the way round. Numbers measured on real people walking: nose sticks out 0.42 D in profile,
+  // ears are 0.55 D apart from the front (and swap sides from behind), the nose is 2.4 D nearer than the ears.
+  const along = (p, q) => ((p[0] - q[0]) * Math.cos(a) + (p[1] - q[1]) * Math.sin(a)) / D;
+  const sideways = along(nose, ears) / 0.42;
+  const facing = ((state.mirror ? -1 : 1) * along(earL, earR) / 0.55 + (ears[2] - nose[2]) / D / 2.4) / 2;
+  const h = D * 0.77, back = h * 0.12 * Math.max(-1, Math.min(1, sideways)), vis = (i) => lm[i].visibility ?? 1;
+  return {
+    // most of the skull is behind the ears, so in profile the oval sits a little further back
+    x: ears[0] + Math.sin(a) * h * state.up - Math.cos(a) * back, y: ears[1] - Math.cos(a) * h * state.up - Math.sin(a) * back, a,
+    yaw: Math.atan2(sideways, facing), r: 0.475 * h * state.size * TURNED_BIGGER,
+    sure: vis(11) > 0.7 && vis(12) > 0.7 && Math.max(vis(7), vis(8)) > 0.7 && lm[0].x > 0 && lm[0].x < 1 && lm[0].y > 0 && lm[0].y < 1,
+  };
+}
+
+// A head is longer front-to-back than it is wide, so it needs a bigger oval from the side
+const TURNED_BIGGER = 1.25;
 // Head position, size, tilt and expression of one detected face
 function measure(lm, m, shapes) {
   const P = (i) => {
@@ -774,12 +881,12 @@ function measure(lm, m, shapes) {
   // How far the head is turned: one cheek is further from the camera than the other. + = faces right on screen
   const turned = Math.atan2((lm[454].z - lm[234].z) * m.vw * m.s, w), yaw = state.mirror ? -turned : turned;
   // forehead and chin sit at the front of the head, so in profile the oval moves back to cover the hair behind
-  const back = h * 0.4 * Math.sin(yaw);
+  const back = h * 0.45 * Math.sin(yaw);
   const bs = {};
   shapes?.categories.forEach((c) => (bs[c.categoryName] = c.score));
   return {
     x: cx + ux * h * state.up - Math.cos(a) * back, y: cy + uy * h * state.up - Math.sin(a) * back, a, yaw,
-    r: 0.5 * Math.max(w, h * 0.95) * state.size,
+    r: 0.5 * Math.max(w, h * 0.95) * state.size * (1 + (TURNED_BIGGER - 1) * Math.abs(Math.sin(yaw))),
     // turned away, only the near eye can be trusted
     jaw: bs.jawOpen ?? 0, blink: Math.max(turned > 0.6 ? 0 : bs.eyeBlinkLeft ?? 0, turned < -0.6 ? 0 : bs.eyeBlinkRight ?? 0),
   };
@@ -800,17 +907,18 @@ function matchPeople(found, now) {
     usedP.add(p); usedF.add(f);
     p.x = ease(p.x, f.x, 0.55); p.y = ease(p.y, f.y, 0.55);
     p.r = ease(p.r, f.r, 0.35); p.a = easeAngle(p.a, f.a, 0.4);
-    p.yaw = ease(p.yaw, f.yaw, 0.5);
+    p.yaw = easeAngle(p.yaw, f.yaw, 0.5);
     p.jaw = ease(p.jaw, f.jaw, 0.6); p.blink = f.blink;
-    p.lastSeen = now;
+    p.lastSeen = p.faceSeen = now;
   }
   // Somebody new: take the slot that has been empty the longest, and appear right on the face
   for (const f of found) {
     if (usedF.has(f)) continue;
     const slot = people.slice(0, state.count).filter((p) => !usedP.has(p)).sort((a, b) => a.lastSeen - b.lastSeen)[0];
     usedP.add(slot);
-    Object.assign(slot, f, { turn: 0, img: null, lastSeen: now });
+    Object.assign(slot, f, { turn: 0, img: null, fit: 1, faceSeen: now, lastSeen: now });
   }
+  return usedP;
 }
 
 function faceName(p) {
@@ -821,13 +929,13 @@ function faceName(p) {
   if (state.mode === 4 && state.expr !== "live") return `${state.expr}_${eyes}${mouth}`;
   return eyes + mouth;
 }
-// Front -> three-quarter at 22 degrees -> profile at 45. Turning back needs 6 degrees more, so it doesn't flicker at the border.
-const TURN_AT = [22, 45], TURN_SLACK = 6;
+// Front -> three-quarter at 22 degrees -> profile at 45 -> back of the head at 125. Turning back needs 6 degrees more, so it doesn't flicker at the border.
+const TURN_AT = [22, 45, 125], TURN_SLACK = 6;
 function currentFace(p) {
-  const deg = Math.abs(p.yaw) * 180 / Math.PI;
-  while (p.turn < 2 && deg > TURN_AT[p.turn]) p.turn++;
+  const deg = Math.abs(Math.atan2(Math.sin(p.yaw), Math.cos(p.yaw))) * 180 / Math.PI;
+  while (p.turn < 3 && deg > TURN_AT[p.turn]) p.turn++;
   while (p.turn > 0 && deg < TURN_AT[p.turn - 1] - TURN_SLACK) p.turn--;
-  const view = ["front", "turn", "side"][p.turn] + (p.turn ? (p.yaw > 0 ? "R" : "L") : "");
+  const view = ["front", "turn", "side", "back"][p.turn] + (p.turn === 1 || p.turn === 2 ? (Math.sin(p.yaw) > 0 ? "R" : "L") : "");
   const name = faceName(p), img = faceFor(name, view);
   // a picture that is still loading: hold the previous one, never show the real face
   if (img.complete) p.img = img;
@@ -1046,6 +1154,7 @@ $("pShare").onclick = () => lastFile && navigator.share({ files: [lastFile] }).c
     status("얼굴 인식 모델 불러오는 중…");
     await loadTracker();
     status(`준비 완료 (${delegate}). 화면에 얼굴을 비추면 캐릭터가 씌워져요.`);
+    loadPoser();
   } catch (err) {
     status("시작 실패: " + err.message + " (카메라·마이크 권한을 허용했는지 확인)");
   }
