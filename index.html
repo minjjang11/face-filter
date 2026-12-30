@@ -684,6 +684,8 @@ const KEEP_MS = 700;
 const visible = (now) => people.slice(0, state.count).filter((p) => now - p.lastSeen <= KEEP_MS);
 let trackErr = false, viewKey = "";
 const ease = (cur, next, k) => cur + (next - cur) * k;
+// turn the short way round, so going past 180 degrees doesn't spin the head
+const easeAngle = (cur, next, k) => cur + Math.atan2(Math.sin(next - cur), Math.cos(next - cur)) * k;
 
 function videoToCanvas() {
   const vw = video.videoWidth, vh = video.videoHeight, W = canvas.width, H = canvas.height;
@@ -721,7 +723,8 @@ function measure(lm, m, shapes) {
   const w = Math.hypot(right[0] - left[0], right[1] - left[1]);
   const h = Math.hypot(chin[0] - top[0], chin[1] - top[1]);
   let a = Math.atan2(eyeR[1] - eyeL[1], eyeR[0] - eyeL[0]);
-  if (Math.abs(a) > Math.PI / 2) a += a > 0 ? -Math.PI : Math.PI;
+  // The eye line alone can't tell up from down (and mirroring reverses it): the forehead decides, so lying or upside-down heads work too
+  if (Math.sin(a) * (top[0] - chin[0]) - Math.cos(a) * (top[1] - chin[1]) < 0) a += Math.PI;
   const cx = (top[0] + chin[0]) / 2, cy = (top[1] + chin[1]) / 2;
   // centre nudged toward the forehead so the oval also covers the hair
   const ux = Math.sin(a), uy = -Math.cos(a);
@@ -748,7 +751,7 @@ function matchPeople(found, now) {
     if (usedP.has(p) || usedF.has(f)) continue;
     usedP.add(p); usedF.add(f);
     p.x = ease(p.x, f.x, 0.55); p.y = ease(p.y, f.y, 0.55);
-    p.r = ease(p.r, f.r, 0.35); p.a = ease(p.a, f.a, 0.4);
+    p.r = ease(p.r, f.r, 0.35); p.a = easeAngle(p.a, f.a, 0.4);
     p.jaw = ease(p.jaw, f.jaw, 0.6); p.blink = f.blink;
     p.lastSeen = now;
   }
